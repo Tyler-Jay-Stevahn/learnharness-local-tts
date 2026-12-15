@@ -1,4 +1,6 @@
-# Local Text-to-Speech for LearnHarness
+# Local Text-to-Speech for LearnHarness (Beta — v0.3.0)
+
+> **Status: Beta (`v0.3.0`)** — Functional and tested locally, with further testing planned before a `1.0.0` release.
 
 On-device neural text-to-speech for [LearnHarness](https://learnharness.ai) powered by **Kokoro v1.0** (full-precision FP32, Apache-2.0) and LearnHarness's bundled `sherpa-onnx-node` runtime. All speech is generated locally on the machine running LearnHarness — no API keys, no cloud calls, and no audio leaves your device.
 
@@ -19,9 +21,10 @@ On-device neural text-to-speech for [LearnHarness](https://learnharness.ai) powe
 - **Opt-in background pre-synthesis**:
   - Enable **Pre-synthesize audio** in plugin settings with a configurable **Keep recent clips** sliding window (default `5`, range `1–50`). New questions and explanations jump to the front of the line while the oldest cached clips drop off.
 
-## Requirements
+## Requirements & Tested Baseline
 
 - LearnHarness **0.8.0** or newer (ships `sherpa-onnx-node` for on-device speech inference).
+- Built and tested against [`amosblomqvist/learnharness`](https://github.com/amosblomqvist/learnharness) **v0.8.0** (`v0.8.0-81-gb7e133f7`, commit [`b7e133f7cd89beec2000abd5f5a6d512750fee02`](https://github.com/amosblomqvist/learnharness/commit/b7e133f7cd89beec2000abd5f5a6d512750fee02)).
 - ~366 MB free disk space for the Kokoro v1.0 model (downloaded on demand from Settings).
 
 ## Installation
