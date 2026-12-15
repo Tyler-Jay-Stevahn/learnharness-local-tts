@@ -1,0 +1,22 @@
+{
+  "name": "learnharness-local-tts",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "On-device Kokoro v1.0 neural text-to-speech plugin for LearnHarness.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "pack": "npm run build && node scripts/pack-release.mjs",
+    "install:local": "npm run build && node scripts/install-plugin-local.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "esbuild": "0.28.2",
+    "learnharness-plugin-api": "file:.sdk",
+    "tsx": "4.23.12",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,424 @@
+/* Local Text-to-Speech plugin styles (uses LearnHarness native theme variables) */
+
+@keyframes lh-tts-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+.lh-tts-spin {
+	animation: lh-tts-spin 1s linear infinite;
+}
+
+.lh-tts-rel {
+	position: relative;
+}
+
+/* ─── Inline & Dock Session Speaker Buttons ─── */
+
+.lh-tts-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+	border: 1px solid transparent;
+	background: transparent;
+	color: color-mix(in srgb, var(--muted-foreground, #888) 45%, transparent);
+	cursor: pointer;
+	transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+	outline: none;
+}
+
+.lh-tts-btn:hover {
+	color: var(--muted-foreground, #888);
+}
+
+.lh-tts-btn:focus-visible {
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring, #888) 50%, transparent);
+}
+
+.lh-tts-btn svg {
+	width: 14px;
+	height: 14px;
+	display: block;
+}
+
+.lh-tts-btn[data-tts-state="playing"] svg {
+	width: 12px;
+	height: 12px;
+}
+
+.lh-tts-btn[data-tts-state="playing"],
+.lh-tts-btn[data-tts-state="loading"] {
+	color: var(--foreground, currentColor);
+}
+
+.lh-tts-btn[data-tts-state="error"] {
+	color: var(--destructive, #ef4444);
+}
+
+/* Quiet explanation button beside side-conversation-button */
+.lh-tts-btn-quiet {
+	width: 24px;
+	height: 24px;
+	border-radius: 6px;
+}
+
+.lh-tts-btn-quiet:hover {
+	background: color-mix(in srgb, var(--accent, #444) 55%, transparent);
+}
+
+.lh-tts-btn-quiet[data-tts-state="playing"],
+.lh-tts-btn-quiet[data-tts-state="loading"] {
+	border-color: color-mix(in srgb, var(--border, #555) 65%, transparent);
+}
+
+/* Dock question button inside StatsBar (matches Dictate pill) */
+.lh-tts-btn-dock {
+	height: 28px;
+	padding: 0 8px;
+	border-radius: 6px;
+	border-color: color-mix(in srgb, var(--border, #555) 55%, transparent);
+	background: color-mix(in srgb, var(--card, #222) 55%, transparent);
+	color: color-mix(in srgb, var(--muted-foreground, #888) 75%, transparent);
+	backdrop-filter: blur(8px);
+	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+}
+
+.lh-tts-btn-dock:hover {
+	border-color: var(--border, #555);
+	color: var(--muted-foreground, #888);
+}
+
+.lh-tts-btn-dock[data-tts-state="playing"],
+.lh-tts-btn-dock[data-tts-state="loading"] {
+	border-color: var(--border, #555);
+	background: var(--card, #222);
+	color: var(--foreground, currentColor);
+}
+
+.lh-tts-btn-dock[data-tts-state="error"] {
+	border-color: color-mix(in srgb, var(--destructive, #ef4444) 55%, transparent);
+}
+
+/* Inline thinking header button (floating right edge, zero React reparenting) */
+.lh-tts-btn-inline,
+.lh-tts-btn-inline-card {
+	position: absolute;
+	top: 0;
+	right: 0;
+	width: 22px;
+	height: 22px;
+	border-radius: 6px;
+}
+
+.lh-tts-btn-inline-card {
+	top: 2px;
+	right: 6px;
+}
+
+/* ─── Session Top Bar Control ─── */
+
+.lh-tts-topbar-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 10px;
+	border-radius: 6px;
+	border: 1px solid color-mix(in srgb, var(--border, #555) 70%, transparent);
+	background: transparent;
+	color: var(--muted-foreground, #888);
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+	transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+	white-space: nowrap;
+}
+
+.lh-tts-topbar-btn:hover:not(:disabled) {
+	color: var(--foreground, currentColor);
+	border-color: var(--border, #666);
+	background: color-mix(in srgb, var(--accent, #444) 45%, transparent);
+}
+
+.lh-tts-topbar-btn:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+.lh-tts-topbar-btn[data-tts-state="playing"],
+.lh-tts-topbar-btn[data-tts-state="loading"] {
+	color: var(--foreground, currentColor);
+	background: color-mix(in srgb, var(--accent, #444) 60%, transparent);
+}
+
+.lh-tts-topbar-icon {
+	display: inline-flex;
+	align-items: center;
+}
+
+.lh-tts-topbar-icon svg {
+	width: 13px;
+	height: 13px;
+}
+
+/* ─── Settings View ─── */
+
+.lh-tts-settings {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	font-size: 13px;
+	color: var(--foreground, inherit);
+}
+
+.lh-tts-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	min-height: 32px;
+}
+
+.lh-tts-row.is-dimmed {
+	opacity: 0.5;
+}
+
+.lh-tts-row-label {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.lh-tts-hint {
+	font-size: 11px;
+	color: var(--muted-foreground, #888);
+}
+
+.lh-tts-action-btn {
+	flex-shrink: 0;
+	padding: 4px 10px;
+	border-radius: 5px;
+	border: 1px solid var(--border, #555);
+	background: transparent;
+	color: var(--foreground, inherit);
+	font-size: 12px;
+	cursor: pointer;
+	transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.lh-tts-action-btn:hover:not(:disabled) {
+	border-color: var(--muted-foreground, #888);
+	background: color-mix(in srgb, var(--accent, #444) 40%, transparent);
+}
+
+.lh-tts-action-btn:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
+}
+
+.lh-tts-progress {
+	width: 100%;
+	height: 6px;
+}
+
+.lh-tts-voice-controls {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 6px;
+	min-width: 0;
+}
+
+.lh-tts-menu-wrap {
+	position: relative;
+}
+
+.lh-tts-select-trigger {
+	display: inline-flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-width: 112px;
+	max-width: 210px;
+	height: 28px;
+	padding: 0 8px;
+	border-radius: 5px;
+	border: 1px solid var(--border, #555);
+	background: var(--background, transparent);
+	color: var(--foreground, inherit);
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.lh-tts-select-trigger:hover:not(:disabled) {
+	border-color: var(--muted-foreground, #888);
+}
+
+.lh-tts-select-trigger:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+.lh-tts-truncate {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.lh-tts-chevron svg {
+	width: 13px;
+	height: 13px;
+	display: block;
+	color: var(--muted-foreground, #888);
+}
+
+.lh-tts-menu-popover {
+	position: absolute;
+	right: 0;
+	top: calc(100% + 4px);
+	z-index: 60;
+	width: 236px;
+	max-height: 256px;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 6px;
+	border-radius: 10px;
+	border: 1px solid var(--border, #555);
+	background: var(--card, #1c1c1e);
+	color: var(--card-foreground, inherit);
+	box-shadow: 0 12px 28px rgba(0, 0, 0, 0.32);
+}
+
+.lh-tts-menu-popover-narrow {
+	width: 120px;
+}
+
+.lh-tts-menu-row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.lh-tts-menu-option {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex: 1;
+	min-width: 0;
+	padding: 5px 8px;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	font-size: 12px;
+	text-align: left;
+	cursor: pointer;
+}
+
+.lh-tts-menu-option:hover {
+	background: color-mix(in srgb, var(--accent, #444) 55%, transparent);
+}
+
+.lh-tts-menu-option.is-selected {
+	background: color-mix(in srgb, var(--muted, #333) 75%, transparent);
+	font-weight: 500;
+}
+
+.lh-tts-preview-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	flex-shrink: 0;
+	border-radius: 5px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: var(--muted-foreground, #888);
+	cursor: pointer;
+	transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.lh-tts-preview-btn svg {
+	width: 11px;
+	height: 11px;
+}
+
+.lh-tts-preview-bordered {
+	border-color: var(--border, #555);
+}
+
+.lh-tts-preview-btn:hover:not(:disabled) {
+	color: var(--foreground, currentColor);
+	background: color-mix(in srgb, var(--accent, #444) 50%, transparent);
+}
+
+.lh-tts-preview-btn:disabled {
+	opacity: 0.35;
+	cursor: not-allowed;
+}
+
+.lh-tts-preview-btn[data-tts-state="playing"],
+.lh-tts-preview-btn[data-tts-state="loading"] {
+	color: var(--foreground, currentColor);
+	background: color-mix(in srgb, var(--muted, #333) 80%, transparent);
+}
+
+.lh-tts-preview-btn[data-tts-state="error"] {
+	color: var(--destructive, #ef4444);
+}
+
+.lh-tts-checkbox {
+	width: 16px;
+	height: 16px;
+	flex-shrink: 0;
+	cursor: pointer;
+	accent-color: var(--primary, currentColor);
+}
+
+.lh-tts-checkbox:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
+}
+
+.lh-tts-number {
+	width: 64px;
+	height: 28px;
+	flex-shrink: 0;
+	padding: 0 8px;
+	border-radius: 5px;
+	border: 1px solid var(--border, #555);
+	background: var(--background, transparent);
+	color: var(--foreground, inherit);
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-size: 12px;
+	text-align: right;
+	outline: none;
+}
+
+.lh-tts-number:focus {
+	border-color: var(--muted-foreground, #888);
+}
+
+.lh-tts-number:disabled {
+	cursor: not-allowed;
+}
+
+.lh-tts-footnote {
+	margin: 4px 0 0;
+	font-size: 11px;
+	color: color-mix(in srgb, var(--muted-foreground, #888) 75%, transparent);
+}
+
+.lh-tts-error {
+	margin: 0;
+	font-size: 12px;
+	color: var(--destructive, #ef4444);
+}
