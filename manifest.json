@@ -3,7 +3,7 @@
   "id": "local-tts",
   "name": "Local Text-to-Speech",
   "icon": "volume-2",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "minAppVersion": "0.9.0",
   "description": "On-device Kokoro v1.0 neural text-to-speech for explanations, questions, thinking sections, and selected text.",
   "main": "main.js",
