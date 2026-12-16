@@ -1,11 +1,14 @@
 /** LearnHarness Local Text-to-Speech frontend entrypoint. */
-import type { PluginFrontendContext } from "learnharness-plugin-api";
+import type { PluginFrontendContext, PluginSessionViewContext } from "learnharness-plugin-api";
 import { ICON_LOADER, ICON_STOP, ICON_VOLUME } from "./icons.ts";
 import { createSessionDomBridge } from "./session-dom.ts";
 import { mountSettingsView } from "./settings-ui.ts";
 import {
 	DEFAULT_TTS_SETTINGS,
+	deserializeSessionSpeechData,
+	sessionIdFromPathname,
 	type LocalTtsStatus,
+	type SerializedSessionSpeechData,
 	type SessionSpeechData,
 	type SynthesizeSegmentResponse,
 	type TtsPluginSettings,
@@ -14,8 +17,11 @@ import { createTtsController } from "./tts-player.ts";
 
 export function activate(ctx: PluginFrontendContext) {
 	let cachedSettings: TtsPluginSettings = { ...DEFAULT_TTS_SETTINGS };
+	let latestData: SessionSpeechData | null = null;
+	let activeLiveViewReader: (() => PluginSessionViewContext | undefined) | null = null;
 	const statusListeners = new Set<(status: LocalTtsStatus) => void>();
 	const settingsListeners = new Set<(settings: TtsPluginSettings) => void>();
+	const speechDataListeners = new Set<() => void>();
 
 	const controller = createTtsController({
 		synthesizeSegment: (input) => ctx.call<SynthesizeSegmentResponse>("synthesizeSegment", input),
@@ -35,6 +41,32 @@ export function activate(ctx: PluginFrontendContext) {
 		for (const listener of settingsListeners) listener(settings);
 	};
 
+	const openSettings = () => {
+		ctx.app.openSettings();
+	};
+
+	// Activation-scoped session DOM bridge: stays active even when the Top Bar overflows into "...".
+	const domBridge = createSessionDomBridge({
+		getSessionId: () => sessionIdFromPathname(ctx.app.pathname()),
+		readLiveView: () => activeLiveViewReader?.(),
+		async fetchSessionSpeech(sessionId) {
+			const raw = await ctx.call<SerializedSessionSpeechData | null>("getSessionSpeech", { sessionId });
+			return raw ? deserializeSessionSpeechData(raw) : null;
+		},
+		getSettings: () => cachedSettings,
+		controller,
+		onMissingModel: openSettings,
+		onSpeechDataChange(data) {
+			latestData = data;
+			for (const listener of speechDataListeners) listener();
+		},
+	});
+
+	const onSettingsChange = () => {
+		domBridge.invalidateSession();
+	};
+	settingsListeners.add(onSettingsChange);
+
 	ctx.onNotification((event) => {
 		if (event.topic === "status" && event.data && typeof event.data === "object" && "model" in event.data && "settings" in event.data) {
 			notifyStatus(event.data as LocalTtsStatus);
@@ -43,16 +75,17 @@ export function activate(ctx: PluginFrontendContext) {
 		}
 	});
 
+	ctx.onAppEvent(() => {
+		domBridge.invalidateSession();
+	});
+
 	ctx.onResync(() => {
 		void ctx.call<LocalTtsStatus>("getStatus").then(notifyStatus).catch(() => {});
+		domBridge.invalidateSession();
 	});
 
 	// Warm initial settings snapshot on activation.
 	void ctx.call<TtsPluginSettings>("getSettings").then(notifySettings).catch(() => {});
-
-	const openSettings = () => {
-		ctx.app.openSettings();
-	};
 
 	// 1. Plugin Settings page
 	ctx.registerSettings((container, signal) => mountSettingsView(container, signal, {
@@ -106,15 +139,20 @@ export function activate(ctx: PluginFrontendContext) {
 		},
 	});
 
-	// 3. Session Top Bar item + inline session DOM speaker buttons + background pre-synthesis
+	// 3. Session Top Bar item (may mount directly in the bar or inside the "..." overflow menu)
 	ctx.registerTopBarItem({
 		id: "tts-session-controls",
 		label: "Read aloud",
-		width: 112,
+		width: 84,
 		sessions: ["teaching", "practice"],
 		mount(container, context) {
 			const { signal } = context;
-			let latestData: SessionSpeechData | null = null;
+
+			const liveReader = () => {
+				const actionCtx = context.readContext();
+				return actionCtx?.surface === "session" ? actionCtx.view : undefined;
+			};
+			activeLiveViewReader = liveReader;
 
 			const slot = document.createElement("div");
 			slot.className = "lh-tts-topbar-slot";
@@ -173,32 +211,17 @@ export function activate(ctx: PluginFrontendContext) {
 				});
 			};
 
-			const domBridge = createSessionDomBridge({
-				readContext: () => {
-					const actionCtx = context.readContext();
-					return actionCtx?.surface === "session" ? actionCtx.view : undefined;
-				},
-				getSettings: () => cachedSettings,
-				controller,
-				onMissingModel: openSettings,
-				onSpeechDataChange(data) {
-					latestData = data;
-					updateTopBar();
-				},
-			});
-
 			const unsubPlayer = controller.subscribe(updateTopBar);
-			const onSettingsChange = () => { domBridge.refresh(); };
-			settingsListeners.add(onSettingsChange);
-			const unsubEvents = ctx.onAppEvent(() => { domBridge.refresh(); });
-
+			speechDataListeners.add(updateTopBar);
+			domBridge.refresh();
 			updateTopBar();
 
 			const cleanup = () => {
-				settingsListeners.delete(onSettingsChange);
+				if (activeLiveViewReader === liveReader) {
+					activeLiveViewReader = null;
+				}
+				speechDataListeners.delete(updateTopBar);
 				unsubPlayer();
-				unsubEvents();
-				domBridge.dispose();
 				topBarBtn.dispose();
 				slot.remove();
 			};
@@ -208,6 +231,10 @@ export function activate(ctx: PluginFrontendContext) {
 	});
 
 	ctx.cleanup(() => {
+		activeLiveViewReader = null;
+		settingsListeners.delete(onSettingsChange);
+		speechDataListeners.clear();
+		domBridge.dispose();
 		controller.stop();
 		controller.clearPrefetch();
 		statusListeners.clear();

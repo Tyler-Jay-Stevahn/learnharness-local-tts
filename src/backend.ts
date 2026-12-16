@@ -8,11 +8,14 @@ import { createSettingsStore } from "./settings-store.ts";
 import {
 	DEFAULT_TTS_SPEED,
 	DEFAULT_TTS_VOICE,
+	extractSessionSpeechDataFromRecord,
 	isTtsSpeed,
 	isTtsVoiceId,
+	serializeSessionSpeechData,
 	TTS_MAX_TEXT_CHARS,
 	ttsVoiceById,
 	type LocalTtsStatus,
+	type SerializedSessionSpeechData,
 	type SynthesizeSegmentResponse,
 } from "./shared.ts";
 
@@ -90,6 +93,20 @@ export function activate(ctx: PluginBackendContext) {
 		await synthesizer.stop();
 		await model.remove();
 		return buildStatus();
+	});
+
+	ctx.handle("getSessionSpeech", (input): SerializedSessionSpeechData | null => {
+		const rec = input && typeof input === "object" ? (input as { sessionId?: unknown }) : {};
+		const sessionId = typeof rec.sessionId === "string" ? rec.sessionId.trim() : "";
+		if (!sessionId) return null;
+		try {
+			const session = ctx.learning?.getSession(sessionId);
+			if (!session || !Array.isArray(session.messages)) return null;
+			const saved = settingsStore.read();
+			return serializeSessionSpeechData(extractSessionSpeechDataFromRecord(session.messages, saved.prefetchCount));
+		} catch {
+			return null;
+		}
 	});
 
 	ctx.handle("cancelSynthesis", (input) => {

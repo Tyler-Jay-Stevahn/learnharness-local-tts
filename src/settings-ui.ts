@@ -26,7 +26,7 @@ import {
 import type { TtsController, TtsSnapshot } from "./tts-player.ts";
 
 const PREVIEW_PREFIX = "local-tts-preview:";
-const PLUGIN_VERSION = "0.3.1";
+const PLUGIN_VERSION = "0.3.2";
 const TESTED_LEARNHARNESS_BUILD = "LearnHarness v0.9.0 (d09a11ef)";
 
 function formatMb(bytes: number): string {

@@ -11,9 +11,13 @@ import { createSettingsStore } from "../src/settings-store.ts";
 import {
 	clampTtsPrefetchCount,
 	DEFAULT_TTS_SETTINGS,
+	deserializeSessionSpeechData,
 	extractSessionSpeechData,
+	extractSessionSpeechDataFromRecord,
 	formatQuestionForSpeech,
 	prepareTextForSpeech,
+	serializeSessionSpeechData,
+	sessionIdFromPathname,
 	splitSpeechSegments,
 } from "../src/shared.ts";
 import { createTtsController, pcm16Base64ToFloat32, type TtsAudioPlayer } from "../src/tts-player.ts";
@@ -240,4 +244,59 @@ test("model manager verifies SHA-256 and swaps atomically", async () => {
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("extractSessionSpeechDataFromRecord projects persisted ChatRecord messages accurately", () => {
+	assert.equal(sessionIdFromPathname("/chat/abc-123"), "abc-123");
+	assert.equal(sessionIdFromPathname("/chat/new"), null);
+	assert.equal(sessionIdFromPathname("/settings"), null);
+
+	const persistedMessages = [
+		{ id: "u1", role: "user", content: "How does an engine breathe?" },
+		{
+			id: "m1",
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "Plan the intake explanation." },
+				{ type: "text", text: "First explanation about intake." },
+				{ type: "toolCall", id: "q1", name: "quiz", arguments: { question: "What opens first?" } },
+			],
+		},
+		{
+			id: "tr1",
+			role: "toolResult",
+			toolCallId: "q1",
+			toolName: "quiz",
+			isError: false,
+			details: { answer: "Intake valve", readingThinking: "I think intake opens.", thinking: "Downward stroke pulls air." },
+		},
+		{
+			id: "m2",
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "su1", name: "send_to_user", arguments: { message: "Second explanation via send_to_user." } },
+				{ type: "toolCall", id: "q2", name: "ask_user_question", arguments: { question: "Why does pressure drop?" } },
+			],
+		},
+		{
+			id: "tr2",
+			role: "toolResult",
+			toolCallId: "q2",
+			toolName: "ask_user_question",
+			isError: false,
+			details: null,
+		},
+	];
+
+	const data = extractSessionSpeechDataFromRecord(persistedMessages, 5);
+	const roundTripped = deserializeSessionSpeechData(serializeSessionSpeechData(data));
+
+	assert.equal(roundTripped.explanationsBySegmentId.get("m1")?.text, "First explanation about intake.");
+	assert.equal(roundTripped.explanationsBySegmentId.get("m2")?.text, "Second explanation via send_to_user.");
+	assert.equal(roundTripped.pendingQuestion?.id, "question:q2");
+	assert.equal(roundTripped.pendingQuestion?.text, "Why does pressure drop?");
+	assert.equal(roundTripped.agentThinking.length, 1);
+	assert.equal(roundTripped.userThinking.length, 2);
+	assert.equal(roundTripped.prefetchTargets[0]?.id, "question:q2");
+	assert.equal(roundTripped.prefetchTargets[1]?.id, "explanation:m2");
 });

@@ -3,6 +3,10 @@
  * 1) Teacher explanations (beside [data-testid="side-conversation-button"])
  * 2) Pending questions (inside [data-testid="stats-bar"] between Dictate and Model)
  * 3) Thinking sections (Agent's thinking and Your thinking headers without reparenting React nodes)
+ *
+ * Runs at plugin activation scope (never torn down when the Top Bar overflows into "...").
+ * Prefers the live top-bar session snapshot when mounted, and falls back to the backend's
+ * ctx.learning.getSession(sessionId) projection whenever the Top Bar item is overflowed.
  */
 import type { PluginSessionViewContext } from "learnharness-plugin-api";
 import { ICON_LOADER, ICON_STOP, ICON_VOLUME } from "./icons.ts";
@@ -11,6 +15,7 @@ import type { TtsController, TtsSnapshot } from "./tts-player.ts";
 
 const OWNED_ATTR = "data-lh-tts-owned";
 const REL_CLASS = "lh-tts-rel";
+const FALLBACK_REFETCH_COOLDOWN_MS = 1200;
 
 interface ManagedButton {
 	button: HTMLButtonElement;
@@ -21,7 +26,9 @@ interface ManagedButton {
 }
 
 export interface SessionDomBridgeOptions {
-	readContext: () => PluginSessionViewContext | undefined;
+	getSessionId: () => string | null;
+	readLiveView: () => PluginSessionViewContext | undefined;
+	fetchSessionSpeech: (sessionId: string) => Promise<SessionSpeechData | null>;
 	getSettings: () => TtsPluginSettings;
 	controller: TtsController;
 	onMissingModel: () => void;
@@ -68,12 +75,30 @@ function createSpeakerButton(
 	return btn;
 }
 
+function applyLiveRevealState(data: SessionSpeechData): SessionSpeechData {
+	if (!data.pendingQuestion) return data;
+	const revealPending = Boolean(document.querySelector('[data-testid="teach-check-reveal"]'));
+	const revealed = !revealPending;
+	if (data.pendingQuestion.revealed === revealed) return data;
+	return {
+		...data,
+		pendingQuestion: { ...data.pendingQuestion, revealed },
+	};
+}
+
 export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 	const managed = new Map<HTMLButtonElement, ManagedButton>();
 	const relOwners = new Set<HTMLElement>();
 	let lastSessionId: string | null = null;
 	let rafHandle: number | null = null;
 	let disposed = false;
+
+	// Cached backend fallback data for when the Top Bar item is overflowed into "...".
+	let fallbackSessionId: string | null = null;
+	let fallbackData: SessionSpeechData | null = null;
+	let fallbackInFlightFor: string | null = null;
+	let fallbackNeedsRefetch = false;
+	let fallbackLastFetchedAt = 0;
 
 	function handleButtonClick(button: HTMLButtonElement, event: MouseEvent) {
 		event.preventDefault();
@@ -115,6 +140,51 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 		for (const entry of managed.values()) {
 			updateButtonState(entry, snapshot);
 		}
+	}
+
+	function requestFallbackFetch(sessionId: string, force = false) {
+		if (disposed) return;
+		if (fallbackInFlightFor === sessionId) {
+			if (force) fallbackNeedsRefetch = true;
+			return;
+		}
+		const now = Date.now();
+		if (!force && fallbackSessionId === sessionId && now - fallbackLastFetchedAt < FALLBACK_REFETCH_COOLDOWN_MS) {
+			return;
+		}
+		fallbackInFlightFor = sessionId;
+		fallbackNeedsRefetch = false;
+		fallbackLastFetchedAt = now;
+		void options.fetchSessionSpeech(sessionId).then((fetched) => {
+			if (disposed) return;
+			const currentId = options.getSessionId();
+			if (currentId !== sessionId) return;
+			fallbackSessionId = sessionId;
+			fallbackData = fetched;
+			scheduleReconcile();
+		}).catch(() => {
+			// Ignore transient errors while a chat is loading or shutting down.
+		}).finally(() => {
+			if (fallbackInFlightFor === sessionId) {
+				fallbackInFlightFor = null;
+			}
+			if (!disposed && fallbackNeedsRefetch && options.getSessionId() === sessionId) {
+				fallbackNeedsRefetch = false;
+				requestFallbackFetch(sessionId, true);
+			}
+		});
+	}
+
+	function domHasUnmatchedSegments(data: SessionSpeechData | null): boolean {
+		const sideButtons = document.querySelectorAll<HTMLButtonElement>('button[data-testid="side-conversation-button"][data-side-segment-id]');
+		if (!data) return sideButtons.length > 0 || Boolean(document.querySelector('[data-testid="stats-bar"]'));
+		for (const sideBtn of sideButtons) {
+			const segId = sideBtn.getAttribute("data-side-segment-id");
+			if (segId && !data.explanationsBySegmentId.has(segId)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	function syncExplanations(data: SessionSpeechData, snapshot: TtsSnapshot) {
@@ -256,22 +326,53 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 	function reconcileNow() {
 		if (disposed) return;
 		pruneDetached();
-		const view = options.readContext();
-		if (!view) {
+
+		const liveView = options.readLiveView();
+		const sessionId = liveView?.sessionId ?? options.getSessionId();
+
+		if (!sessionId) {
+			if (lastSessionId !== null) {
+				options.controller.stop();
+				options.controller.clearPrefetch();
+			}
+			lastSessionId = null;
+			fallbackSessionId = null;
+			fallbackData = null;
 			removeAllOwned();
-			options.controller.clearPrefetch();
 			options.onSpeechDataChange?.(null);
 			return;
 		}
-		if (lastSessionId !== null && lastSessionId !== view.sessionId) {
+
+		if (lastSessionId !== null && lastSessionId !== sessionId) {
 			options.controller.stop();
 			options.controller.clearPrefetch();
+			fallbackSessionId = null;
+			fallbackData = null;
+			removeAllOwned();
 		}
-		lastSessionId = view.sessionId;
+		lastSessionId = sessionId;
 
 		const settings = options.getSettings();
-		const data = extractSessionSpeechData(view, settings.prefetchCount);
+		let data: SessionSpeechData | null = null;
+		if (liveView && liveView.sessionId === sessionId) {
+			data = extractSessionSpeechData(liveView, settings.prefetchCount);
+			fallbackSessionId = sessionId;
+			fallbackData = data;
+		} else {
+			if (fallbackSessionId !== sessionId) {
+				requestFallbackFetch(sessionId, true);
+			} else if (domHasUnmatchedSegments(fallbackData)) {
+				requestFallbackFetch(sessionId, false);
+			}
+			data = fallbackSessionId === sessionId && fallbackData ? applyLiveRevealState(fallbackData) : null;
+		}
+
 		options.onSpeechDataChange?.(data);
+
+		if (!data) {
+			removeAllOwned();
+			return;
+		}
 
 		if (settings.prefetch) {
 			options.controller.syncPrefetch(data.prefetchTargets, {
@@ -312,6 +413,11 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 	});
 	observer.observe(document.body, { childList: true, subtree: true });
 
+	const onPopState = () => {
+		scheduleReconcile();
+	};
+	window.addEventListener("popstate", onPopState);
+
 	const unsubscribe = options.controller.subscribe((snapshot) => {
 		syncButtonStates(snapshot);
 	});
@@ -320,12 +426,21 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 
 	return {
 		refresh: scheduleReconcile,
+		invalidateSession() {
+			if (disposed) return;
+			const sessionId = options.getSessionId();
+			if (sessionId && !options.readLiveView()) {
+				requestFallbackFetch(sessionId, true);
+			}
+			scheduleReconcile();
+		},
 		dispose() {
 			disposed = true;
 			if (rafHandle !== null) {
 				cancelAnimationFrame(rafHandle);
 				rafHandle = null;
 			}
+			window.removeEventListener("popstate", onPopState);
 			observer.disconnect();
 			unsubscribe();
 			removeAllOwned();

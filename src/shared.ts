@@ -770,3 +770,199 @@ export function extractSessionSpeechData(
 		prefetchTargets,
 	};
 }
+
+/** JSON-serializable SessionSpeechData returned by the backend getSessionSpeech operation. */
+export interface SerializedSessionSpeechData {
+	explanationsBySegmentId: Array<[string, SpeechItem]>;
+	latestExplanation: SpeechItem | null;
+	pendingQuestion: (SpeechItem & { revealed: boolean }) | null;
+	agentThinking: Array<SpeechItem & { streaming: boolean }>;
+	userThinking: Array<SpeechItem>;
+	prefetchTargets: TtsPrefetchTarget[];
+}
+
+export function serializeSessionSpeechData(data: SessionSpeechData): SerializedSessionSpeechData {
+	return {
+		explanationsBySegmentId: [...data.explanationsBySegmentId.entries()],
+		latestExplanation: data.latestExplanation,
+		pendingQuestion: data.pendingQuestion,
+		agentThinking: data.agentThinking,
+		userThinking: data.userThinking,
+		prefetchTargets: data.prefetchTargets,
+	};
+}
+
+export function deserializeSessionSpeechData(raw: SerializedSessionSpeechData): SessionSpeechData {
+	return {
+		explanationsBySegmentId: new Map(raw.explanationsBySegmentId),
+		latestExplanation: raw.latestExplanation,
+		pendingQuestion: raw.pendingQuestion,
+		agentThinking: raw.agentThinking,
+		userThinking: raw.userThinking,
+		prefetchTargets: raw.prefetchTargets,
+	};
+}
+
+/** Extract the active LearnHarness session ID from a pathname like "/chat/<id>". */
+export function sessionIdFromPathname(pathname: string): string | null {
+	const match = /^\/chat\/([^/?#]+)$/.exec(pathname);
+	if (!match) return null;
+	const raw = match[1]!;
+	if (!raw || raw === "new") return null;
+	try {
+		return decodeURIComponent(raw);
+	} catch {
+		return raw;
+	}
+}
+
+/**
+ * Project persisted ChatRecord.messages (LhMessage[]) into speech data.
+ * Used as an activation-scoped fallback whenever the Top Bar item is overflowed
+ * into LearnHarness's "More plugin actions" (...) menu and thus not mounted.
+ */
+export function extractSessionSpeechDataFromRecord(
+	messages: readonly unknown[],
+	prefetchLimit: number,
+): SessionSpeechData {
+	const outputErrors = new Set<string>();
+	for (const raw of messages) {
+		const m = raw as { role?: unknown; toolName?: unknown; isError?: unknown; toolCallId?: unknown };
+		if (m.role === "toolResult" && m.toolName === "send_to_user" && m.isError === true && typeof m.toolCallId === "string") {
+			outputErrors.add(m.toolCallId);
+		}
+	}
+
+	type ProjectedPart = Record<string, unknown>;
+	type ProjectedMsg = { id: string; role: "user" | "assistant"; parts: ProjectedPart[] };
+	const transcript: ProjectedMsg[] = [];
+
+	const findToolPart = (toolCallId: string): ProjectedPart | undefined => {
+		for (let i = transcript.length - 1; i >= 0; i--) {
+			const parts = transcript[i]!.parts;
+			for (let p = parts.length - 1; p >= 0; p--) {
+				const part = parts[p]!;
+				if (typeof part.type === "string" && part.type.startsWith("tool-") && part.toolCallId === toolCallId) {
+					return part;
+				}
+			}
+		}
+		return undefined;
+	};
+
+	for (const raw of messages) {
+		if (!raw || typeof raw !== "object") continue;
+		const m = raw as Record<string, unknown>;
+		const id = typeof m.id === "string" ? m.id : "";
+		const role = typeof m.role === "string" ? m.role : "";
+
+		if (role === "user") {
+			transcript.push({ id, role: "user", parts: [] });
+			continue;
+		}
+
+		if (role === "custom") {
+			const customType = typeof m.customType === "string" ? m.customType : "";
+			if (customType === "practice-thinking") {
+				transcript.push({
+					id,
+					role: "user",
+					parts: [{ type: "data-practice-thinking", id: `pt_${id}`, data: m.details }],
+				});
+			} else if (
+				customType === "graph-context"
+				|| customType === "probe-handoff"
+				|| customType === "subagent-steer"
+				|| customType === "subagent-abort"
+				|| customType === "plugin-problem-submission"
+				|| customType === "practice-next"
+			) {
+				// Breaks consecutive assistant grouping just like LearnHarness's projectView.
+				transcript.push({ id, role: "user", parts: [] });
+			}
+			continue;
+		}
+
+		if (role === "toolResult") {
+			const toolCallId = typeof m.toolCallId === "string" ? m.toolCallId : "";
+			if (!toolCallId) continue;
+			const part = findToolPart(toolCallId);
+			if (!part) continue;
+			const toolName = typeof part.type === "string" && part.type.startsWith("tool-") ? part.type.slice(5) : "";
+			const isPlaceholderTool = NATIVE_QUESTION_TOOLS.has(toolName) || toolName === "problem";
+			if (m.isError === true) {
+				part.state = "output-error";
+			} else if (isPlaceholderTool && m.details == null) {
+				part.state = "input-available";
+			} else {
+				part.state = "output-available";
+				part.output = m.details;
+			}
+			continue;
+		}
+
+		if (role === "assistant") {
+			const content = Array.isArray(m.content) ? m.content : [];
+			const stopReason = typeof m.stopReason === "string" ? m.stopReason : "";
+			const reasoning: ProjectedPart[] = [];
+			const rest: ProjectedPart[] = [];
+			let textN = 0;
+			let reasoningN = 0;
+
+			for (const [contentIndex, rawBlock] of content.entries()) {
+				if (!rawBlock || typeof rawBlock !== "object") continue;
+				const block = rawBlock as Record<string, unknown>;
+				if (block.type === "text" && typeof block.text === "string") {
+					rest.push({ type: "text", id: `${id}-t${textN++}`, text: block.text, state: "done" });
+				} else if (block.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
+					reasoning.push({ type: "reasoning", id: `${id}-r${reasoningN++}`, text: block.thinking, state: "done" });
+				} else if (block.type === "toolCall" && typeof block.name === "string") {
+					const callId = typeof block.id === "string" ? block.id : "";
+					if (block.name === "send_to_user") {
+						if (stopReason === "error" || stopReason === "aborted") continue;
+						if (callId && outputErrors.has(callId)) continue;
+						const args = block.arguments && typeof block.arguments === "object"
+							? (block.arguments as { message?: unknown })
+							: null;
+						if (typeof args?.message === "string" && args.message.trim()) {
+							rest.push({ type: "text", id: `${id}-t${textN++}`, text: args.message, state: "done" });
+						}
+						continue;
+					}
+					const part: ProjectedPart = {
+						type: `tool-${block.name}`,
+						toolCallId: callId,
+						input: block.arguments,
+						state: "input-available",
+					};
+					if (NATIVE_QUESTION_TOOLS.has(block.name)) {
+						part.sourceMessageId = id;
+						part.sourceContentIndex = contentIndex;
+					}
+					rest.push(part);
+				}
+			}
+
+			const parts = [...reasoning, ...rest];
+			if (parts.length === 0) continue;
+			const last = transcript[transcript.length - 1];
+			if (last && last.role === "assistant") {
+				last.parts.push({ type: "step-start", sourceMessageId: id }, ...parts);
+			} else {
+				transcript.push({ id, role: "assistant", parts: [{ type: "step-start", sourceMessageId: id }, ...parts] });
+			}
+		}
+	}
+
+	const syntheticView = {
+		sessionId: "",
+		kind: "teaching",
+		title: "",
+		status: "idle",
+		messages,
+		transcript,
+		input: { type: "text", revealed: true },
+	} as unknown as PluginSessionViewContext;
+
+	return extractSessionSpeechData(syntheticView, prefetchLimit);
+}

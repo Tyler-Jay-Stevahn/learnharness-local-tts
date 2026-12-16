@@ -1,6 +1,6 @@
-# Local Text-to-Speech for LearnHarness (Beta — v0.3.1)
+# Local Text-to-Speech for LearnHarness (Beta — v0.3.2)
 
-> **Status: Beta (`v0.3.1`)** — Built and verified for [`amosblomqvist/learnharness`](https://github.com/amosblomqvist/learnharness) **v0.9.0** (`v0.9.0-2-gd09a11ef`, commit [`d09a11ef`](https://github.com/amosblomqvist/learnharness/commit/d09a11ef)). If you report an issue on a newer LearnHarness release, please include your LearnHarness version/commit.
+> **Status: Beta (`v0.3.2`)** — Built and verified for [`amosblomqvist/learnharness`](https://github.com/amosblomqvist/learnharness) **v0.9.0** (`v0.9.0-2-gd09a11ef`, commit [`d09a11ef`](https://github.com/amosblomqvist/learnharness/commit/d09a11ef)). If you report an issue on a newer LearnHarness release, please include your LearnHarness version/commit.
 
 On-device neural text-to-speech for [LearnHarness](https://learnharness.ai) powered by **Kokoro v1.0** (full-precision FP32, Apache-2.0) and LearnHarness's bundled `sherpa-onnx-node` runtime. All speech is generated locally on the machine running LearnHarness — no API keys, no cloud calls, and no audio leaves your device.
 
@@ -42,7 +42,7 @@ Set `PLUGINS_DIR` on the first line if your LearnHarness folder is in a differen
 ```bash
 PLUGINS_DIR="$HOME/learnharness/data/plugins"
 mkdir -p "$PLUGINS_DIR"
-curl -fsSL "https://github.com/Tyler-Jay-Stevahn/learnharness-local-tts/releases/download/v0.3.1/local-tts-0.3.1.zip" -o /tmp/local-tts.zip
+curl -fsSL "https://github.com/Tyler-Jay-Stevahn/learnharness-local-tts/releases/download/v0.3.2/local-tts-0.3.2.zip" -o /tmp/local-tts.zip
 rm -rf "$PLUGINS_DIR/local-tts/dist"
 unzip -qo /tmp/local-tts.zip -d "$PLUGINS_DIR"
 rm -f /tmp/local-tts.zip
@@ -54,7 +54,7 @@ rm -f /tmp/local-tts.zip
 $PluginsDir = "$HOME\learnharness\data\plugins"
 New-Item -ItemType Directory -Force -Path $PluginsDir | Out-Null
 $ZipPath = Join-Path $env:TEMP "local-tts.zip"
-Invoke-WebRequest -Uri "https://github.com/Tyler-Jay-Stevahn/learnharness-local-tts/releases/download/v0.3.1/local-tts-0.3.1.zip" -OutFile $ZipPath
+Invoke-WebRequest -Uri "https://github.com/Tyler-Jay-Stevahn/learnharness-local-tts/releases/download/v0.3.2/local-tts-0.3.2.zip" -OutFile $ZipPath
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $PluginsDir "local-tts\dist")
 Expand-Archive -Path $ZipPath -DestinationPath $PluginsDir -Force
 Remove-Item -Force $ZipPath
@@ -70,7 +70,7 @@ Set `PLUGINS_DIR` on the first line if your LearnHarness folder is in a differen
 PLUGINS_DIR="$HOME/learnharness/data/plugins"
 mkdir -p "$PLUGINS_DIR"
 rm -rf /tmp/learnharness-local-tts
-git clone --branch v0.3.1 --depth 1 https://github.com/Tyler-Jay-Stevahn/learnharness-local-tts.git /tmp/learnharness-local-tts
+git clone --branch v0.3.2 --depth 1 https://github.com/Tyler-Jay-Stevahn/learnharness-local-tts.git /tmp/learnharness-local-tts
 cd /tmp/learnharness-local-tts
 npm ci
 npm run install:local -- "$PLUGINS_DIR"
@@ -85,7 +85,7 @@ $PluginsDir = "$HOME\learnharness\data\plugins"
 New-Item -ItemType Directory -Force -Path $PluginsDir | Out-Null
 $BuildDir = Join-Path $env:TEMP "learnharness-local-tts"
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $BuildDir
-git clone --branch v0.3.1 --depth 1 https://github.com/Tyler-Jay-Stevahn/learnharness-local-tts.git $BuildDir
+git clone --branch v0.3.2 --depth 1 https://github.com/Tyler-Jay-Stevahn/learnharness-local-tts.git $BuildDir
 Push-Location $BuildDir
 npm ci
 npm run install:local -- "$PluginsDir"
