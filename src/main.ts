@@ -56,6 +56,7 @@ export function activate(ctx: PluginFrontendContext) {
 
 	// 1. Plugin Settings page
 	ctx.registerSettings((container, signal) => mountSettingsView(container, signal, {
+		ui: ctx.ui,
 		getStatus: async () => {
 			const s = await ctx.call<LocalTtsStatus>("getStatus");
 			notifyStatus(s);
@@ -115,11 +116,43 @@ export function activate(ctx: PluginFrontendContext) {
 			const { signal } = context;
 			let latestData: SessionSpeechData | null = null;
 
-			const btn = document.createElement("button");
-			btn.type = "button";
-			btn.className = "lh-tts-topbar-btn";
+			const slot = document.createElement("div");
+			slot.className = "lh-tts-topbar-slot";
+			container.appendChild(slot);
+
+			const topBarBtn = ctx.ui.mountButton(
+				slot,
+				{
+					label: "Read",
+					icon: ICON_VOLUME,
+					variant: "outline",
+					size: "sm",
+					disabled: true,
+					title: "No explanation or question to read yet",
+					onClick() {
+						const snap = controller.getSnapshot();
+						if (snap.phase !== "idle") {
+							controller.stop();
+							return;
+						}
+						const target = latestData?.pendingQuestion?.revealed
+							? latestData.pendingQuestion
+							: latestData?.latestExplanation ?? null;
+						if (!target) return;
+						controller.warm();
+						void controller.toggle(target.id, target.text, {
+							prepared: !!target.prepared,
+							voice: cachedSettings.voice,
+							speed: cachedSettings.speed,
+							onMissingModel: openSettings,
+						});
+					},
+				},
+				{ signal },
+			);
 
 			const updateTopBar = () => {
+				if (signal.aborted) return;
 				const snap = controller.getSnapshot();
 				const active = snap.phase !== "idle";
 				const loading = snap.phase === "loading";
@@ -127,38 +160,18 @@ export function activate(ctx: PluginFrontendContext) {
 					? latestData.pendingQuestion
 					: latestData?.latestExplanation ?? null;
 
-				btn.disabled = !active && !target;
-				btn.dataset.ttsState = snap.phase;
-				const icon = loading ? ICON_LOADER : active ? ICON_STOP : ICON_VOLUME;
-				const label = loading ? "Loading…" : active ? "Stop" : "Read";
-				btn.innerHTML = `<span class="lh-tts-topbar-icon">${icon}</span><span>${label}</span>`;
-				btn.title = active
-					? "Stop reading aloud"
-					: target
-						? "Read latest explanation or question aloud"
-						: "No explanation or question to read yet";
-			};
-
-			btn.addEventListener("click", () => {
-				const snap = controller.getSnapshot();
-				if (snap.phase !== "idle") {
-					controller.stop();
-					return;
-				}
-				const target = latestData?.pendingQuestion?.revealed
-					? latestData.pendingQuestion
-					: latestData?.latestExplanation ?? null;
-				if (!target) return;
-				controller.warm();
-				void controller.toggle(target.id, target.text, {
-					prepared: !!target.prepared,
-					voice: cachedSettings.voice,
-					speed: cachedSettings.speed,
-					onMissingModel: openSettings,
+				topBarBtn.update({
+					disabled: !active && !target,
+					icon: loading ? ICON_LOADER : active ? ICON_STOP : ICON_VOLUME,
+					label: loading ? "Loading…" : active ? "Stop" : "Read",
+					variant: active ? "secondary" : "outline",
+					title: active
+						? "Stop reading aloud"
+						: target
+							? "Read latest explanation or question aloud"
+							: "No explanation or question to read yet",
 				});
-			});
-
-			container.appendChild(btn);
+			};
 
 			const domBridge = createSessionDomBridge({
 				readContext: () => {
@@ -186,7 +199,8 @@ export function activate(ctx: PluginFrontendContext) {
 				unsubPlayer();
 				unsubEvents();
 				domBridge.dispose();
-				btn.remove();
+				topBarBtn.dispose();
+				slot.remove();
 			};
 			signal.addEventListener("abort", cleanup, { once: true });
 			return cleanup;

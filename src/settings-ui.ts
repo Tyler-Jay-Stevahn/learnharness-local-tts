@@ -1,4 +1,11 @@
 /** Plugin Settings page: Kokoro model manager, Voice picker + previews, Speed, Prefetch, and Inline buttons. */
+import type {
+	PluginBadgeProps,
+	PluginButtonProps,
+	PluginPopoverProps,
+	PluginUi,
+	PluginWidgetHandle,
+} from "learnharness-plugin-api";
 import { ICON_CHEVRON_DOWN, ICON_LOADER, ICON_PLAY, ICON_STOP } from "./icons.ts";
 import {
 	clampTtsPrefetchCount,
@@ -19,12 +26,15 @@ import {
 import type { TtsController, TtsSnapshot } from "./tts-player.ts";
 
 const PREVIEW_PREFIX = "local-tts-preview:";
+const PLUGIN_VERSION = "0.3.1";
+const TESTED_LEARNHARNESS_BUILD = "LearnHarness v0.9.0 (d09a11ef)";
 
 function formatMb(bytes: number): string {
 	return `${Math.round(bytes / 1_000_000)} MB`;
 }
 
 export interface SettingsViewDeps {
+	ui: PluginUi;
 	getStatus: () => Promise<LocalTtsStatus>;
 	downloadModel: () => Promise<LocalTtsStatus>;
 	cancelDownload: () => Promise<LocalTtsStatus>;
@@ -34,12 +44,53 @@ export interface SettingsViewDeps {
 	controller: TtsController;
 }
 
+function previewButtonProps(
+	voiceId: TtsVoiceId,
+	modelReady: boolean,
+	snap: TtsSnapshot,
+	size: "icon-sm" | "icon-xs",
+	baseVariant: "outline" | "ghost",
+	onClick: () => void,
+): PluginButtonProps {
+	const voice = ttsVoiceById(voiceId);
+	const id = `${PREVIEW_PREFIX}${voice.id}`;
+	const isMine = snap.activeId === id;
+	const loading = isMine && snap.phase === "loading";
+	const playing = isMine && snap.phase === "playing";
+	const err = snap.errorId === id ? snap.error : null;
+
+	const title = !modelReady
+		? "Download Kokoro v1.0 to preview voices"
+		: err
+			? `${err} — click to retry`
+			: loading
+				? `Generating preview for ${voice.label}…`
+				: playing
+					? `Stop ${voice.label} preview`
+					: `Preview ${voice.label}`;
+
+	return {
+		label: title,
+		icon: loading ? ICON_LOADER : playing ? ICON_STOP : ICON_PLAY,
+		iconOnly: true,
+		variant: err ? "destructive" : loading || playing ? "secondary" : baseVariant,
+		size,
+		disabled: !modelReady,
+		title,
+		onClick,
+	};
+}
+
 export function mountSettingsView(container: HTMLElement, signal: AbortSignal, deps: SettingsViewDeps): () => void {
+	const { ui } = deps;
 	let status: LocalTtsStatus | null = null;
 	let actionBusy = false;
 	let saving = false;
 	let errorText: string | null = null;
-	let openMenu: "voice" | "speed" | null = null;
+	let countDraft = "5";
+	let countDirty = false;
+	let voicePopoverHandle: PluginWidgetHandle<PluginPopoverProps> | null = null;
+	let renderVoicePopoverRows: (() => void) | null = null;
 
 	const root = document.createElement("div");
 	root.className = "lh-tts-settings";
@@ -55,10 +106,13 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 	const modelHint = document.createElement("span");
 	modelHint.className = "lh-tts-hint";
 	modelLabelWrap.append(modelTitle, modelHint);
-	const modelActionBtn = document.createElement("button");
-	modelActionBtn.type = "button";
-	modelActionBtn.className = "lh-tts-action-btn";
-	modelRow.append(modelLabelWrap, modelActionBtn);
+
+	const modelControls = document.createElement("div");
+	modelControls.className = "lh-tts-row-controls";
+	const modelBadgeSlot = document.createElement("span");
+	const modelActionSlot = document.createElement("span");
+	modelControls.append(modelBadgeSlot, modelActionSlot);
+	modelRow.append(modelLabelWrap, modelControls);
 
 	const progressBar = document.createElement("progress");
 	progressBar.className = "lh-tts-progress";
@@ -72,65 +126,16 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 	voiceLabelWrap.className = "lh-tts-row-label";
 	const voiceTitle = document.createElement("span");
 	voiceTitle.textContent = "Voice";
-	voiceLabelWrap.append(voiceTitle);
+	const voiceHint = document.createElement("span");
+	voiceHint.className = "lh-tts-hint";
+	voiceHint.textContent = "Pick an English voice or click Play to hear a short sample";
+	voiceLabelWrap.append(voiceTitle, voiceHint);
 
 	const voiceControls = document.createElement("div");
-	voiceControls.className = "lh-tts-voice-controls";
-
-	const currentPreviewBtn = document.createElement("button");
-	currentPreviewBtn.type = "button";
-	currentPreviewBtn.className = "lh-tts-preview-btn lh-tts-preview-bordered";
-	currentPreviewBtn.innerHTML = ICON_PLAY;
-
-	const voiceMenuWrap = document.createElement("div");
-	voiceMenuWrap.className = "lh-tts-menu-wrap";
-	const voiceTrigger = document.createElement("button");
-	voiceTrigger.type = "button";
-	voiceTrigger.className = "lh-tts-select-trigger";
-	const voiceTriggerLabel = document.createElement("span");
-	voiceTriggerLabel.className = "lh-tts-truncate";
-	const voiceChevron = document.createElement("span");
-	voiceChevron.className = "lh-tts-chevron";
-	voiceChevron.innerHTML = ICON_CHEVRON_DOWN;
-	voiceTrigger.append(voiceTriggerLabel, voiceChevron);
-
-	const voicePopover = document.createElement("div");
-	voicePopover.className = "lh-tts-menu-popover";
-	voicePopover.hidden = true;
-
-	const rowPreviewButtons = new Map<TtsVoiceId, HTMLButtonElement>();
-	const rowOptionButtons = new Map<TtsVoiceId, HTMLButtonElement>();
-	for (const voice of TTS_VOICES) {
-		const item = document.createElement("div");
-		item.className = "lh-tts-menu-row";
-
-		const optBtn = document.createElement("button");
-		optBtn.type = "button";
-		optBtn.className = "lh-tts-menu-option";
-		optBtn.dataset.voiceId = voice.id;
-		optBtn.addEventListener("click", () => {
-			openMenu = null;
-			syncMenuVisibility();
-			void commitPatch({ voice: voice.id });
-		});
-
-		const previewBtn = document.createElement("button");
-		previewBtn.type = "button";
-		previewBtn.className = "lh-tts-preview-btn";
-		previewBtn.innerHTML = ICON_PLAY;
-		previewBtn.addEventListener("click", (event) => {
-			event.stopPropagation();
-			triggerPreview(voice.id);
-		});
-
-		rowOptionButtons.set(voice.id, optBtn);
-		rowPreviewButtons.set(voice.id, previewBtn);
-		item.append(optBtn, previewBtn);
-		voicePopover.append(item);
-	}
-
-	voiceMenuWrap.append(voiceTrigger, voicePopover);
-	voiceControls.append(currentPreviewBtn, voiceMenuWrap);
+	voiceControls.className = "lh-tts-row-controls";
+	const currentPreviewSlot = document.createElement("span");
+	const voiceTriggerSlot = document.createElement("span");
+	voiceControls.append(currentPreviewSlot, voiceTriggerSlot);
 	voiceRow.append(voiceLabelWrap, voiceControls);
 
 	// ─── Row 3: Speed ───
@@ -141,37 +146,8 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 	const speedTitle = document.createElement("span");
 	speedTitle.textContent = "Speed";
 	speedLabelWrap.append(speedTitle);
-
-	const speedMenuWrap = document.createElement("div");
-	speedMenuWrap.className = "lh-tts-menu-wrap";
-	const speedTrigger = document.createElement("button");
-	speedTrigger.type = "button";
-	speedTrigger.className = "lh-tts-select-trigger";
-	const speedTriggerLabel = document.createElement("span");
-	speedTriggerLabel.className = "lh-tts-truncate";
-	const speedChevron = document.createElement("span");
-	speedChevron.className = "lh-tts-chevron";
-	speedChevron.innerHTML = ICON_CHEVRON_DOWN;
-	speedTrigger.append(speedTriggerLabel, speedChevron);
-
-	const speedPopover = document.createElement("div");
-	speedPopover.className = "lh-tts-menu-popover lh-tts-menu-popover-narrow";
-	speedPopover.hidden = true;
-	const speedOptionButtons = new Map<TtsSpeed, HTMLButtonElement>();
-	for (const speed of TTS_SPEEDS) {
-		const optBtn = document.createElement("button");
-		optBtn.type = "button";
-		optBtn.className = "lh-tts-menu-option";
-		optBtn.addEventListener("click", () => {
-			openMenu = null;
-			syncMenuVisibility();
-			void commitPatch({ speed });
-		});
-		speedOptionButtons.set(speed, optBtn);
-		speedPopover.append(optBtn);
-	}
-	speedMenuWrap.append(speedTrigger, speedPopover);
-	speedRow.append(speedLabelWrap, speedMenuWrap);
+	const speedSlot = document.createElement("span");
+	speedRow.append(speedLabelWrap, speedSlot);
 
 	// ─── Row 4: Pre-synthesize audio ───
 	const prefetchRow = document.createElement("div");
@@ -184,11 +160,8 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 	prefetchHint.className = "lh-tts-hint";
 	prefetchHint.textContent = "Generate recent explanations, questions, and thinking in the background";
 	prefetchLabelWrap.append(prefetchTitle, prefetchHint);
-	const prefetchToggle = document.createElement("input");
-	prefetchToggle.type = "checkbox";
-	prefetchToggle.className = "lh-tts-checkbox";
-	prefetchToggle.setAttribute("aria-label", "Pre-synthesize audio");
-	prefetchRow.append(prefetchLabelWrap, prefetchToggle);
+	const prefetchSlot = document.createElement("span");
+	prefetchRow.append(prefetchLabelWrap, prefetchSlot);
 
 	// ─── Row 5: Keep recent clips ───
 	const countRow = document.createElement("div");
@@ -199,16 +172,15 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 	countTitle.textContent = "Keep recent clips";
 	const countHint = document.createElement("span");
 	countHint.className = "lh-tts-hint";
-	countHint.textContent = "Newest hits the front of the line; oldest drops off";
+	countHint.textContent = `Newest hits the front of the line; oldest drops off (${TTS_PREFETCH_COUNT_MIN}–${TTS_PREFETCH_COUNT_MAX})`;
 	countLabelWrap.append(countTitle, countHint);
-	const countInput = document.createElement("input");
-	countInput.type = "number";
-	countInput.className = "lh-tts-number";
-	countInput.min = String(TTS_PREFETCH_COUNT_MIN);
-	countInput.max = String(TTS_PREFETCH_COUNT_MAX);
-	countInput.step = "1";
-	countInput.setAttribute("aria-label", "Number of recent clips to pre-synthesize");
-	countRow.append(countLabelWrap, countInput);
+	const countControls = document.createElement("div");
+	countControls.className = "lh-tts-row-controls";
+	const countInputSlot = document.createElement("div");
+	countInputSlot.className = "lh-tts-number-slot";
+	const countSaveSlot = document.createElement("span");
+	countControls.append(countInputSlot, countSaveSlot);
+	countRow.append(countLabelWrap, countControls);
 
 	// ─── Row 6: Inline speaker buttons ───
 	const inlineRow = document.createElement("div");
@@ -221,35 +193,39 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 	inlineHint.className = "lh-tts-hint";
 	inlineHint.textContent = "Show speaker icons next to explanations, pending questions, and thinking headers";
 	inlineLabelWrap.append(inlineTitle, inlineHint);
-	const inlineToggle = document.createElement("input");
-	inlineToggle.type = "checkbox";
-	inlineToggle.className = "lh-tts-checkbox";
-	inlineToggle.setAttribute("aria-label", "Inline speaker buttons");
-	inlineRow.append(inlineLabelWrap, inlineToggle);
+	const inlineSlot = document.createElement("span");
+	inlineRow.append(inlineLabelWrap, inlineSlot);
 
 	// ─── Footer & error ───
 	const note = document.createElement("p");
 	note.className = "lh-tts-footnote";
-	note.textContent = "Speech is generated locally on the machine running LearnHarness using Kokoro v1.0, without a cloud service.";
+	note.textContent = "Speech is generated locally on the machine running LearnHarness using Kokoro v1.0 (~366 MB one-time download, Apache-2.0), without any cloud service.";
+
+	const versionNote = document.createElement("p");
+	versionNote.className = "lh-tts-footnote";
+	versionNote.textContent = `Local Text-to-Speech v${PLUGIN_VERSION} · Built and verified for ${TESTED_LEARNHARNESS_BUILD}.`;
 
 	const errorBanner = document.createElement("p");
 	errorBanner.className = "lh-tts-error";
 	errorBanner.setAttribute("role", "alert");
 	errorBanner.hidden = true;
 
-	root.append(modelRow, progressBar, voiceRow, speedRow, prefetchRow, countRow, inlineRow, note, errorBanner);
+	root.append(modelRow, progressBar, voiceRow, speedRow, prefetchRow, countRow, inlineRow, note, versionNote, errorBanner);
 
-	function syncMenuVisibility() {
-		voicePopover.hidden = openMenu !== "voice";
-		voiceTrigger.setAttribute("aria-expanded", String(openMenu === "voice"));
-		speedPopover.hidden = openMenu !== "speed";
-		speedTrigger.setAttribute("aria-expanded", String(openMenu === "speed"));
+	function currentVoiceId(): TtsVoiceId {
+		const voice = status?.settings.voice;
+		return voice && isTtsVoiceId(voice) ? voice : "af_heart";
+	}
+
+	function currentSpeedValue(): TtsSpeed {
+		const speed = status?.settings.speed;
+		return speed !== undefined && isTtsSpeed(speed) ? speed : 1.0;
 	}
 
 	function triggerPreview(voiceId: TtsVoiceId) {
 		if (status?.model.state !== "ready") return;
 		const voice = ttsVoiceById(voiceId);
-		const speed = status?.settings.speed ?? 1.0;
+		const speed = currentSpeedValue();
 		deps.controller.warm();
 		void deps.controller.toggle(`${PREVIEW_PREFIX}${voice.id}`, voicePreviewText(voice), {
 			prepared: true,
@@ -258,30 +234,271 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 		});
 	}
 
-	function renderPreviewButton(btn: HTMLButtonElement, voiceId: TtsVoiceId, modelReady: boolean, snap: TtsSnapshot) {
-		const voice = ttsVoiceById(voiceId);
-		const id = `${PREVIEW_PREFIX}${voice.id}`;
-		const isMine = snap.activeId === id;
-		const loading = isMine && snap.phase === "loading";
-		const playing = isMine && snap.phase === "playing";
-		const err = snap.errorId === id ? snap.error : null;
-
-		btn.disabled = !modelReady;
-		btn.dataset.ttsState = loading ? "loading" : playing ? "playing" : err ? "error" : "idle";
-		btn.innerHTML = loading ? ICON_LOADER : playing ? ICON_STOP : ICON_PLAY;
-		const title = !modelReady
-			? "Download Kokoro v1.0 to preview voices"
-			: err
-				? `${err} — click to retry`
-				: loading
-					? `Generating preview for ${voice.label}…`
-					: playing
-						? `Stop ${voice.label} preview`
-						: `Preview ${voice.label}`;
-		btn.title = title;
-		btn.setAttribute("aria-label", title);
-		btn.setAttribute("aria-pressed", String(loading || playing));
+	async function commitPatch(patch: Partial<TtsPluginSettings>) {
+		if (saving) return;
+		saving = true;
+		errorText = null;
+		render();
+		try {
+			const updated = await deps.saveSettings(patch);
+			if (status) status = { ...status, settings: updated };
+			if (patch.prefetchCount !== undefined) {
+				countDraft = String(updated.prefetchCount);
+				countDirty = false;
+			}
+		} catch (error) {
+			errorText = error instanceof Error ? error.message : "Could not save settings";
+		} finally {
+			saving = false;
+			render();
+		}
 	}
+
+	function commitCount() {
+		const current = status?.settings.prefetchCount ?? 5;
+		const parsed = Number(countDraft.trim());
+		const clamped = clampTtsPrefetchCount(parsed);
+		if (clamped === undefined) {
+			countDraft = String(current);
+			countDirty = false;
+			render();
+			return;
+		}
+		countDraft = String(clamped);
+		countDirty = false;
+		if (clamped !== current) {
+			void commitPatch({ prefetchCount: clamped });
+		} else {
+			render();
+		}
+	}
+
+	function toggleVoicePopover() {
+		if (signal.aborted || saving || !status?.settings) return;
+		voicePopoverHandle = ui.openPopover(
+			voiceTriggerSlot,
+			{
+				title: "Choose a voice",
+				align: "right",
+				onClose() {
+					voicePopoverHandle = null;
+					renderVoicePopoverRows = null;
+				},
+				content(popoverContainer, popupSignal) {
+					const list = document.createElement("div");
+					list.className = "lh-tts-voice-list";
+					popoverContainer.appendChild(list);
+
+					const optionHandles = new Map<TtsVoiceId, PluginWidgetHandle<PluginButtonProps>>();
+					const previewHandles = new Map<TtsVoiceId, PluginWidgetHandle<PluginButtonProps>>();
+
+					for (const voice of TTS_VOICES) {
+						const row = document.createElement("div");
+						row.className = "lh-tts-voice-item";
+						const optSlot = document.createElement("div");
+						optSlot.className = "lh-tts-voice-option-slot";
+						const prevSlot = document.createElement("span");
+						row.append(optSlot, prevSlot);
+						list.appendChild(row);
+
+						const optHandle = ui.mountButton(
+							optSlot,
+							{
+								label: voice.label,
+								variant: "ghost",
+								size: "sm",
+								onClick() {
+									voicePopoverHandle?.dispose();
+									voicePopoverHandle = null;
+									renderVoicePopoverRows = null;
+									void commitPatch({ voice: voice.id });
+								},
+							},
+							{ signal: popupSignal },
+						);
+
+						const prevHandle = ui.mountButton(
+							prevSlot,
+							previewButtonProps(
+								voice.id,
+								status?.model.state === "ready",
+								deps.controller.getSnapshot(),
+								"icon-xs",
+								"ghost",
+								() => triggerPreview(voice.id),
+							),
+							{ signal: popupSignal },
+						);
+
+						optionHandles.set(voice.id, optHandle);
+						previewHandles.set(voice.id, prevHandle);
+					}
+
+					const syncPopover = () => {
+						if (popupSignal.aborted) return;
+						const selectedVoice = currentVoiceId();
+						const modelReady = status?.model.state === "ready";
+						const disabled = saving || !status?.settings;
+						const snap = deps.controller.getSnapshot();
+						for (const voice of TTS_VOICES) {
+							const selected = voice.id === selectedVoice;
+							optionHandles.get(voice.id)?.update({
+								label: selected ? `${voice.label} ✓` : voice.label,
+								variant: selected ? "secondary" : "ghost",
+								disabled,
+							});
+							previewHandles.get(voice.id)?.update(
+								previewButtonProps(voice.id, modelReady, snap, "icon-xs", "ghost", () => triggerPreview(voice.id)),
+							);
+						}
+					};
+
+					renderVoicePopoverRows = syncPopover;
+					syncPopover();
+
+					return () => {
+						if (renderVoicePopoverRows === syncPopover) {
+							renderVoicePopoverRows = null;
+						}
+						for (const handle of optionHandles.values()) handle.dispose();
+						for (const handle of previewHandles.values()) handle.dispose();
+						list.remove();
+					};
+				},
+			},
+			{ signal },
+		);
+	}
+
+	// ─── Native ctx.ui widget mounts ───
+	const modelBadge = ui.mountBadge(modelBadgeSlot, { text: "Checking…" }, { signal });
+
+	const modelActionBtn = ui.mountButton(
+		modelActionSlot,
+		{
+			label: "Download",
+			variant: "outline",
+			size: "sm",
+			disabled: true,
+			async onClick() {
+				if (!status || actionBusy) return;
+				actionBusy = true;
+				errorText = null;
+				render();
+				try {
+					if (status.model.state === "missing") {
+						status = await deps.downloadModel();
+					} else if (status.model.state === "downloading") {
+						status = await deps.cancelDownload();
+					} else {
+						status = await deps.removeModel();
+					}
+				} catch (error) {
+					errorText = error instanceof Error ? error.message : "Could not update Kokoro model";
+				} finally {
+					actionBusy = false;
+					render();
+				}
+			},
+		},
+		{ signal },
+	);
+
+	const currentPreviewBtn = ui.mountButton(
+		currentPreviewSlot,
+		previewButtonProps("af_heart", false, deps.controller.getSnapshot(), "icon-sm", "outline", () => {
+			triggerPreview(currentVoiceId());
+		}),
+		{ signal },
+	);
+
+	const voiceTriggerBtn = ui.mountButton(
+		voiceTriggerSlot,
+		{
+			label: ttsVoiceById("af_heart").label,
+			icon: ICON_CHEVRON_DOWN,
+			variant: "outline",
+			size: "sm",
+			disabled: true,
+			title: "Choose a voice",
+			onClick: toggleVoicePopover,
+		},
+		{ signal },
+	);
+
+	const speedSelect = ui.mountSelect(
+		speedSlot,
+		{
+			label: "Speed",
+			value: "1",
+			options: TTS_SPEEDS.map((speed) => ({ value: String(speed), label: ttsSpeedLabel(speed) })),
+			disabled: true,
+			onChange(nextValue) {
+				const parsed = Number(nextValue);
+				if (isTtsSpeed(parsed)) {
+					void commitPatch({ speed: parsed });
+				}
+			},
+		},
+		{ signal },
+	);
+
+	const prefetchToggle = ui.mountToggle(
+		prefetchSlot,
+		{
+			label: "Pre-synthesize audio",
+			checked: false,
+			disabled: true,
+			onChange(checked) {
+				void commitPatch({ prefetch: checked });
+			},
+		},
+		{ signal },
+	);
+
+	const countInput = ui.mountInput(
+		countInputSlot,
+		{
+			label: "Number of recent clips to pre-synthesize",
+			type: "number",
+			min: TTS_PREFETCH_COUNT_MIN,
+			max: TTS_PREFETCH_COUNT_MAX,
+			step: 1,
+			value: countDraft,
+			disabled: true,
+			onChange(value) {
+				countDraft = value;
+				countDirty = true;
+				render();
+			},
+		},
+		{ signal },
+	);
+
+	const countSaveBtn = ui.mountButton(
+		countSaveSlot,
+		{
+			label: "Save",
+			variant: "outline",
+			size: "sm",
+			disabled: true,
+			onClick: commitCount,
+		},
+		{ signal },
+	);
+
+	const inlineToggle = ui.mountToggle(
+		inlineSlot,
+		{
+			label: "Inline speaker buttons",
+			checked: true,
+			disabled: true,
+			onChange(checked) {
+				void commitPatch({ inlineButtons: checked });
+			},
+		},
+		{ signal },
+	);
 
 	function render() {
 		if (signal.aborted) return;
@@ -292,67 +509,80 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 
 		if (!model) {
 			modelHint.textContent = "Checking model…";
-			modelActionBtn.hidden = true;
+			modelBadge.update({ text: "Checking…", color: undefined } satisfies Partial<PluginBadgeProps>);
+			modelActionSlot.hidden = true;
 			progressBar.hidden = true;
 		} else {
-			modelActionBtn.hidden = false;
-			modelActionBtn.disabled = actionBusy || (status !== null && !status.runtimeReady && model.state === "missing");
+			modelActionSlot.hidden = false;
+			const actionDisabled = actionBusy || (status !== null && !status.runtimeReady && model.state === "missing");
 			if (model.state === "downloading") {
 				modelHint.textContent = `Downloading ${formatMb(model.receivedBytes)} of ${formatMb(model.totalBytes)}…`;
-				modelActionBtn.textContent = "Cancel";
+				modelBadge.update({ text: "Downloading", color: "#d97706" });
+				modelActionBtn.update({ label: "Cancel", variant: "outline", disabled: actionDisabled });
 				progressBar.hidden = false;
 				progressBar.max = model.totalBytes;
 				progressBar.value = model.receivedBytes;
 			} else if (model.state === "ready") {
-				modelHint.textContent = `Ready · ${formatMb(model.totalBytes)}`;
-				modelActionBtn.textContent = "Remove";
+				modelHint.textContent = `On-device model ready · ${formatMb(model.totalBytes)}`;
+				modelBadge.update({ text: "Ready", color: "#16a34a" });
+				modelActionBtn.update({ label: "Remove", variant: "outline", disabled: actionDisabled });
 				progressBar.hidden = true;
 			} else {
-				modelHint.textContent = `Download · ${formatMb(model.totalBytes)}`;
-				modelActionBtn.textContent = "Download";
+				modelHint.textContent = `One-time download · ${formatMb(model.totalBytes)}`;
+				modelBadge.update({ text: "Not downloaded", color: undefined });
+				modelActionBtn.update({ label: "Download", variant: "outline", disabled: actionDisabled });
 				progressBar.hidden = true;
 			}
 		}
 
-		const currentVoice: TtsVoiceId = settings && isTtsVoiceId(settings.voice) ? settings.voice : "af_heart";
-		const currentSpeed: TtsSpeed = settings && isTtsSpeed(settings.speed) ? settings.speed : 1.0;
+		const currentVoice = currentVoiceId();
+		const currentSpeed = currentSpeedValue();
 
-		voiceTriggerLabel.textContent = ttsVoiceById(currentVoice).label;
-		voiceTrigger.disabled = controlsDisabled;
-		for (const voice of TTS_VOICES) {
-			const optBtn = rowOptionButtons.get(voice.id)!;
-			const selected = voice.id === currentVoice;
-			optBtn.classList.toggle("is-selected", selected);
-			optBtn.innerHTML = `<span class="lh-tts-truncate">${voice.label}</span>${selected ? '<span aria-hidden="true">✓</span>' : ""}`;
-		}
+		voiceTriggerBtn.update({
+			label: ttsVoiceById(currentVoice).label,
+			disabled: controlsDisabled,
+		});
 
-		speedTriggerLabel.textContent = ttsSpeedLabel(currentSpeed);
-		speedTrigger.disabled = controlsDisabled;
-		for (const speed of TTS_SPEEDS) {
-			const optBtn = speedOptionButtons.get(speed)!;
-			const selected = speed === currentSpeed;
-			optBtn.classList.toggle("is-selected", selected);
-			optBtn.innerHTML = `<span class="lh-tts-truncate">${ttsSpeedLabel(speed)}</span>${selected ? '<span aria-hidden="true">✓</span>' : ""}`;
-		}
+		speedSelect.update({
+			value: String(currentSpeed),
+			disabled: controlsDisabled,
+		});
 
 		const prefetchEnabled = settings?.prefetch ?? false;
-		prefetchToggle.checked = prefetchEnabled;
-		prefetchToggle.disabled = controlsDisabled;
+		prefetchToggle.update({
+			checked: prefetchEnabled,
+			disabled: controlsDisabled,
+		});
+
+		const savedCount = settings?.prefetchCount ?? 5;
+		if (!countDirty) {
+			countDraft = String(savedCount);
+		}
+		const trimmedDraft = countDraft.trim();
+		const clampedDraft = trimmedDraft ? clampTtsPrefetchCount(Number(trimmedDraft)) : undefined;
+		const canSaveCount = !controlsDisabled && prefetchEnabled && clampedDraft !== undefined && clampedDraft !== savedCount;
 
 		countRow.classList.toggle("is-dimmed", !prefetchEnabled);
-		countInput.disabled = controlsDisabled || !prefetchEnabled;
-		if (document.activeElement !== countInput) {
-			countInput.value = String(settings?.prefetchCount ?? 5);
-		}
+		countInput.update({
+			value: countDraft,
+			disabled: controlsDisabled || !prefetchEnabled,
+		});
+		countSaveBtn.update({
+			disabled: !canSaveCount,
+		});
 
-		inlineToggle.checked = settings?.inlineButtons ?? true;
-		inlineToggle.disabled = controlsDisabled;
+		inlineToggle.update({
+			checked: settings?.inlineButtons ?? true,
+			disabled: controlsDisabled,
+		});
 
 		const snap = deps.controller.getSnapshot();
-		renderPreviewButton(currentPreviewBtn, currentVoice, modelReady, snap);
-		for (const [voiceId, btn] of rowPreviewButtons.entries()) {
-			renderPreviewButton(btn, voiceId, modelReady, snap);
-		}
+		currentPreviewBtn.update(
+			previewButtonProps(currentVoice, modelReady, snap, "icon-sm", "outline", () => {
+				triggerPreview(currentVoiceId());
+			}),
+		);
+		renderVoicePopoverRows?.();
 
 		const displayError = errorText
 			?? status?.runtimeError
@@ -364,106 +594,6 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 			errorBanner.hidden = true;
 		}
 	}
-
-	async function commitPatch(patch: Partial<TtsPluginSettings>) {
-		if (saving) return;
-		saving = true;
-		errorText = null;
-		render();
-		try {
-			const updated = await deps.saveSettings(patch);
-			if (status) status = { ...status, settings: updated };
-		} catch (error) {
-			errorText = error instanceof Error ? error.message : "Could not save settings";
-		} finally {
-			saving = false;
-			render();
-		}
-	}
-
-	function commitCount() {
-		const clamped = clampTtsPrefetchCount(Number(countInput.value.trim()));
-		const current = status?.settings.prefetchCount ?? 5;
-		if (clamped === undefined) {
-			countInput.value = String(current);
-			return;
-		}
-		countInput.value = String(clamped);
-		if (clamped !== current) {
-			void commitPatch({ prefetchCount: clamped });
-		}
-	}
-
-	modelActionBtn.addEventListener("click", async () => {
-		if (!status || actionBusy) return;
-		actionBusy = true;
-		errorText = null;
-		render();
-		try {
-			if (status.model.state === "missing") {
-				status = await deps.downloadModel();
-			} else if (status.model.state === "downloading") {
-				status = await deps.cancelDownload();
-			} else {
-				status = await deps.removeModel();
-			}
-		} catch (error) {
-			errorText = error instanceof Error ? error.message : "Could not update Kokoro model";
-		} finally {
-			actionBusy = false;
-			render();
-		}
-	});
-
-	currentPreviewBtn.addEventListener("click", () => {
-		const voice = status?.settings.voice ?? "af_heart";
-		triggerPreview(voice);
-	});
-
-	voiceTrigger.addEventListener("click", () => {
-		openMenu = openMenu === "voice" ? null : "voice";
-		syncMenuVisibility();
-	});
-
-	speedTrigger.addEventListener("click", () => {
-		openMenu = openMenu === "speed" ? null : "speed";
-		syncMenuVisibility();
-	});
-
-	prefetchToggle.addEventListener("change", () => {
-		void commitPatch({ prefetch: prefetchToggle.checked });
-	});
-
-	countInput.addEventListener("blur", commitCount);
-	countInput.addEventListener("keydown", (event) => {
-		if (event.key === "Enter") {
-			event.preventDefault();
-			commitCount();
-			countInput.blur();
-		}
-	});
-
-	inlineToggle.addEventListener("change", () => {
-		void commitPatch({ inlineButtons: inlineToggle.checked });
-	});
-
-	const onDocPointerDown = (event: PointerEvent) => {
-		if (!openMenu) return;
-		const target = event.target;
-		if (!(target instanceof Node)) return;
-		if (!voiceMenuWrap.contains(target) && !speedMenuWrap.contains(target)) {
-			openMenu = null;
-			syncMenuVisibility();
-		}
-	};
-	const onDocKeyDown = (event: KeyboardEvent) => {
-		if (event.key === "Escape" && openMenu) {
-			openMenu = null;
-			syncMenuVisibility();
-		}
-	};
-	document.addEventListener("pointerdown", onDocPointerDown);
-	document.addEventListener("keydown", onDocKeyDown);
 
 	const unsubStatus = deps.subscribeStatus((next) => {
 		status = next;
@@ -485,8 +615,18 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 	});
 
 	return () => {
-		document.removeEventListener("pointerdown", onDocPointerDown);
-		document.removeEventListener("keydown", onDocKeyDown);
+		voicePopoverHandle?.dispose();
+		voicePopoverHandle = null;
+		renderVoicePopoverRows = null;
+		modelBadge.dispose();
+		modelActionBtn.dispose();
+		currentPreviewBtn.dispose();
+		voiceTriggerBtn.dispose();
+		speedSelect.dispose();
+		prefetchToggle.dispose();
+		countInput.dispose();
+		countSaveBtn.dispose();
+		inlineToggle.dispose();
 		unsubStatus();
 		unsubPlayer();
 		if (deps.controller.getSnapshot().activeId?.startsWith(PREVIEW_PREFIX)) {

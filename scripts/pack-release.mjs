@@ -98,7 +98,7 @@ function buildZip(files) {
 	return Buffer.concat([...localChunks, centralDir, eocd]);
 }
 
-const files = collectFiles(distDir);
+const files = collectFiles(distDir, `${pluginId}/dist`);
 const zipBuffer = buildZip(files);
 fs.mkdirSync(releaseDir, { recursive: true });
 const outFile = path.join(releaseDir, `${pluginId}-${version}.zip`);

@@ -8,4 +8,4 @@ export declare function antigravityContextUsed(message: AssistantMessage & Pick<
  * must exclude assistant slots that have not received message_end.
  * Reasoning is already inside output; totalTokens is deliberately not used.
  */
-export declare function measuredContextTokens(messages: readonly LhMessage[], incompleteIds?: ReadonlySet<string>): number | null;
+export declare function measuredContextTokens(messages: readonly LhMessage[], incompleteIds?: ReadonlySet<string>, useAntigravityOccupancy?: boolean): number | null;

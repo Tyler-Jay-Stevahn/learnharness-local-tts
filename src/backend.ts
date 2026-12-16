@@ -28,7 +28,7 @@ function checkSherpaRuntime(): { ready: boolean; error?: string } {
 		} catch {
 			return {
 				ready: false,
-				error: "LearnHarness's bundled sherpa-onnx-node runtime was not found. Requires LearnHarness 0.8.0+.",
+				error: "LearnHarness's bundled sherpa-onnx-node runtime was not found. Requires LearnHarness 0.9.0+.",
 			};
 		}
 	}

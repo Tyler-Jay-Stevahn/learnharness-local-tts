@@ -18,10 +18,10 @@
  *   "shift+tab", "alt+arrowdown", "mod+shift+f", "?", "f2", "escape"
  * Order is fixed: mod, alt, shift, then the key.
  */
-export type KeyAction = "toggle-dictation" | "open-model-picker" | "cycle-thinking" | "toggle-sidebar" | "sessions-search" | "jump-graph" | "new-session" | "rename-session" | "cheat-sheet" | "find" | "question-focus" | "question-next-row" | "question-prev-row" | "question-pick-row" | "question-pick-number" | "question-submit" | "open-settings" | "toggle-user-thinking" | "toggle-why" | "toggle-agent-thinking" | "toggle-question-thread";
-/** Where the cheat sheet groups an action (display only — dispatch is
- *  global; a seam that isn't mounted simply no-ops). */
-export type KeyScope = "global" | "chat" | "graph";
+export type KeyAction = "toggle-dictation" | "open-model-picker" | "cycle-thinking" | "toggle-sidebar" | "toggle-right-panel" | "close-right-panel-tab" | "sessions-search" | "jump-graph" | "new-session" | "rename-session" | "cheat-sheet" | "find" | "question-focus" | "question-next-row" | "question-prev-row" | "question-pick-row" | "question-pick-number" | "question-submit" | "open-settings" | "toggle-user-thinking" | "toggle-why" | "toggle-agent-thinking" | "toggle-question-thread";
+/** Where Settings and the cheat sheet group an action. The dispatcher and
+ *  mounted surfaces enforce each action's runtime scope. */
+export type KeyScope = "global" | "chat" | "graph" | "right-panel";
 export interface KeyActionDef {
     id: KeyAction;
     /** Cheat-sheet label. */
