@@ -104,6 +104,13 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 	let fallbackInFlightFor: string | null = null;
 	let fallbackNeedsRefetch = false;
 	let fallbackLastFetchedAt = 0;
+	const fallbackCheckedSegments = new Set<string>();
+
+	function visibleSideButtons(): HTMLButtonElement[] {
+		return Array.from(
+			document.querySelectorAll<HTMLButtonElement>('button[data-testid="side-conversation-button"][data-side-segment-id]'),
+		).filter(isVisibleElement);
+	}
 
 	function handleButtonClick(button: HTMLButtonElement, event: MouseEvent) {
 		event.preventDefault();
@@ -160,12 +167,21 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 		fallbackInFlightFor = sessionId;
 		fallbackNeedsRefetch = false;
 		fallbackLastFetchedAt = now;
+		const snapshotSegIds = visibleSideButtons()
+			.map((btn) => btn.getAttribute("data-side-segment-id"))
+			.filter((id): id is string => Boolean(id));
 		void options.fetchSessionSpeech(sessionId).then((fetched) => {
 			if (disposed) return;
 			const currentId = options.getSessionId();
 			if (currentId !== sessionId) return;
+			if (fallbackSessionId !== sessionId) {
+				fallbackCheckedSegments.clear();
+			}
 			fallbackSessionId = sessionId;
 			fallbackData = fetched;
+			for (const id of snapshotSegIds) {
+				fallbackCheckedSegments.add(id);
+			}
 			scheduleReconcile();
 		}).catch(() => {
 			// Ignore transient errors while a chat is loading or shutting down.
@@ -181,11 +197,19 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 	}
 
 	function domHasUnmatchedSegments(data: SessionSpeechData | null): boolean {
-		const sideButtons = document.querySelectorAll<HTMLButtonElement>('button[data-testid="side-conversation-button"][data-side-segment-id]');
-		if (!data) return sideButtons.length > 0 || Boolean(document.querySelector('[data-testid="stats-bar"]'));
+		const sideButtons = visibleSideButtons();
+		if (!data) {
+			return sideButtons.length > 0
+				|| Array.from(document.querySelectorAll('[data-testid="stats-bar"]')).some(isVisibleElement);
+		}
 		for (const sideBtn of sideButtons) {
 			const segId = sideBtn.getAttribute("data-side-segment-id");
-			if (segId && !data.explanationsBySegmentId.has(segId)) {
+			if (
+				segId
+				&& !data.knownSegmentIds.has(segId)
+				&& !data.explanationsBySegmentId.has(segId)
+				&& !fallbackCheckedSegments.has(segId)
+			) {
 				return true;
 			}
 		}
@@ -194,7 +218,7 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 
 	function syncExplanations(data: SessionSpeechData, snapshot: TtsSnapshot) {
 		const seen = new Set<HTMLButtonElement>();
-		const sideButtons = document.querySelectorAll<HTMLButtonElement>('button[data-testid="side-conversation-button"][data-side-segment-id]');
+		const sideButtons = visibleSideButtons();
 		for (const sideBtn of sideButtons) {
 			const segId = sideBtn.getAttribute("data-side-segment-id");
 			const parent = sideBtn.parentElement;
@@ -394,6 +418,7 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 			lastSessionId = null;
 			fallbackSessionId = null;
 			fallbackData = null;
+			fallbackCheckedSegments.clear();
 			removeAllOwned();
 			options.onSpeechDataChange?.(null);
 			return;
@@ -404,6 +429,7 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 			options.controller.clearPrefetch();
 			fallbackSessionId = null;
 			fallbackData = null;
+			fallbackCheckedSegments.clear();
 			removeAllOwned();
 		}
 		lastSessionId = sessionId;
@@ -460,10 +486,17 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 		});
 	}
 
+	const isOwnedNode = (node: Node): boolean => node instanceof Element && node.hasAttribute(OWNED_ATTR);
+
 	const observer = new MutationObserver((records) => {
 		for (const rec of records) {
 			const target = rec.target instanceof Element ? rec.target : null;
 			if (target?.hasAttribute(OWNED_ATTR)) continue;
+			if (rec.type === "childList") {
+				const addedAllOwned = Array.from(rec.addedNodes).every(isOwnedNode);
+				const removedAllOwned = Array.from(rec.removedNodes).every(isOwnedNode);
+				if (addedAllOwned && removedAllOwned) continue;
+			}
 			scheduleReconcile();
 			return;
 		}
@@ -485,6 +518,7 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 		refresh: scheduleReconcile,
 		invalidateSession() {
 			if (disposed) return;
+			fallbackCheckedSegments.clear();
 			const sessionId = options.getSessionId();
 			if (sessionId && !options.readLiveView()) {
 				requestFallbackFetch(sessionId, true);

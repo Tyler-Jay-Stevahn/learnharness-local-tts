@@ -53,6 +53,9 @@ export function ttsSpeedLabel(speed: TtsSpeed): string {
 }
 
 export const TTS_MAX_TEXT_CHARS = 20_000;
+export const DEFAULT_TTS_VOLUME = 100;
+export const TTS_VOLUME_MIN = 0;
+export const TTS_VOLUME_MAX = 300;
 export const DEFAULT_TTS_PREFETCH = false;
 export const DEFAULT_TTS_PREFETCH_COUNT = 5;
 export const TTS_PREFETCH_COUNT_MIN = 1;
@@ -62,6 +65,7 @@ export const DEFAULT_INLINE_BUTTONS = true;
 export interface TtsPluginSettings {
 	voice: TtsVoiceId;
 	speed: TtsSpeed;
+	volume: number;
 	prefetch: boolean;
 	prefetchCount: number;
 	inlineButtons: boolean;
@@ -70,6 +74,7 @@ export interface TtsPluginSettings {
 export const DEFAULT_TTS_SETTINGS: TtsPluginSettings = {
 	voice: DEFAULT_TTS_VOICE,
 	speed: DEFAULT_TTS_SPEED,
+	volume: DEFAULT_TTS_VOLUME,
 	prefetch: DEFAULT_TTS_PREFETCH,
 	prefetchCount: DEFAULT_TTS_PREFETCH_COUNT,
 	inlineButtons: DEFAULT_INLINE_BUTTONS,
@@ -90,6 +95,34 @@ export interface LocalTtsStatus {
 export interface SynthesizeSegmentResponse {
 	sampleRate: number;
 	pcm16Base64: string;
+}
+
+export function isTtsVolume(value: unknown): value is number {
+	return typeof value === "number"
+		&& Number.isInteger(value)
+		&& value >= TTS_VOLUME_MIN
+		&& value <= TTS_VOLUME_MAX;
+}
+
+export function clampTtsVolume(value: unknown): number | undefined {
+	if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+	const rounded = Math.round(value);
+	if (rounded < TTS_VOLUME_MIN) return TTS_VOLUME_MIN;
+	if (rounded > TTS_VOLUME_MAX) return TTS_VOLUME_MAX;
+	return rounded;
+}
+
+export function parseTtsVolumeInput(raw: string): number | undefined {
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*%?$/.exec(trimmed);
+	if (!match) return undefined;
+	return clampTtsVolume(Number(match[1]));
+}
+
+export function formatTtsVolume(volume: number): string {
+	const clamped = clampTtsVolume(volume) ?? DEFAULT_TTS_VOLUME;
+	return `${clamped}%`;
 }
 
 export function isTtsPrefetchCount(value: unknown): value is number {
@@ -181,10 +214,24 @@ function toOrdinalWords(n: number): string {
 	return words.join(" ");
 }
 
+const DECADE_PLURALS = [
+	"hundreds", "tens", "twenties", "thirties", "forties",
+	"fifties", "sixties", "seventies", "eighties", "nineties",
+] as const;
+
+function decadeToWords(century: number, tensDigit: number): string {
+	if (century === 10 && tensDigit === 0) return "one thousands";
+	if (century === 20 && tensDigit === 0) return "two thousands";
+	const decadeWord = DECADE_PLURALS[tensDigit]!;
+	const centuryWord = century < 20 ? ONES[century]! : underThousandToWords(century);
+	return `${centuryWord} ${decadeWord}`;
+}
+
 function decimalToWords(wholeStr: string, fracStr: string): string {
-	const whole = Number(wholeStr.replace(/,/g, ""));
+	const negative = wholeStr.startsWith("-");
+	const whole = Math.abs(Number(wholeStr.replace(/,/g, "")));
 	const digits = fracStr.split("").map((d) => ONES[Number(d)] ?? d).join(" ");
-	return `${integerToWords(whole)} point ${digits}`;
+	return `${negative ? "minus " : ""}${integerToWords(whole)} point ${digits}`;
 }
 
 const GREEK_WORDS: Record<string, string> = {
@@ -213,6 +260,7 @@ const UNICODE_SYMBOL_WORDS: ReadonlyArray<readonly [RegExp, string]> = [
 
 function cleanLatexMath(expr: string): string {
 	let s = expr;
+	s = s.replace(/\^\s*\{\s*\\circ\s*\}|\^\s*\\circ|\\circ\b/g, "°");
 	for (let i = 0; i < 3; i++) {
 		s = s.replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, "$1 over $2");
 	}
@@ -292,17 +340,39 @@ const UNIT_AFTER_NUMBER: ReadonlyArray<readonly [RegExp, string]> = [
 
 function verbalizeNumbersAndSymbols(text: string): string {
 	let s = text.replace(/[’‘]/g, "'");
+	s = s.replace(
+		/(?<![\w.])(\d+(?:,\d{3})*(?:\.\d+)?'?s?)\s*–\s*(\d+(?:,\d{3})*(?:\.\d+)?'?s?)(?!\w)/g,
+		"$1 to $2",
+	);
 	for (const [pattern, replacement] of UNIT_AFTER_NUMBER) {
 		s = s.replace(pattern, replacement);
 	}
 	for (const [pattern, replacement] of UNICODE_SYMBOL_WORDS) {
 		s = s.replace(pattern, replacement);
 	}
-	s = s.replace(/(?<![\w.])(-?\d{1,3}(?:,\d{3})*|-?\d+)\.(\d+)%/g, (_, w: string, f: string) => `${decimalToWords(w, f)} percent`);
-	s = s.replace(/(?<![\w.])(-?\d{1,3}(?:,\d{3})*|-?\d+)%/g, (_, n: string) => `${integerToWords(Number(n.replace(/,/g, "")))} percent`);
+	// 4-digit decades & centuries: 1930s, 1970's, 1800s, 1900s, 2000s, 2020s
+	s = s.replace(/\b(1\d|2\d)(\d)0'?s\b/g, (_, century: string, tens: string) =>
+		decadeToWords(Number(century), Number(tens)),
+	);
+	// Short decades: '30s, '70's, the 30s, mid-70s, early 90s
+	s = s.replace(/(?<!\w)'([2-9])0'?s\b/g, (_, tens: string) => DECADE_PLURALS[Number(tens)]!);
+	s = s.replace(
+		/\b(the|early|mid|late|my|your|his|her|their|our)([\s-]+)([2-9])0'?s\b/gi,
+		(_, prefix: string, sep: string, tens: string) => `${prefix}${sep}${DECADE_PLURALS[Number(tens)]!}`,
+	);
+	s = s.replace(/(?<![\w.])(-?(?:\d{1,3}(?:,\d{3})+|\d+))\.(\d+)%/g, (_, w: string, f: string) => `${decimalToWords(w, f)} percent`);
+	s = s.replace(/(?<![\w.])(-?(?:\d{1,3}(?:,\d{3})+|\d+))%/g, (_, n: string) => `${integerToWords(Number(n.replace(/,/g, "")))} percent`);
 	s = s.replace(/\b(\d+)(?:st|nd|rd|th)\b/gi, (_, n: string) => toOrdinalWords(Number(n)));
-	s = s.replace(/(?<![\w.])(-?\d{1,3}(?:,\d{3})*|-?\d+)\.(\d+)(?!\.\d)/g, (_, w: string, f: string) => decimalToWords(w, f));
-	s = s.replace(/(?<![\w]|\d\.)(-?\d{1,3}(?:,\d{3})+|\d+)(?!\w|\.\d)/g, (_, n: string) => integerToWords(Number(n.replace(/,/g, ""))));
+	s = s.replace(/(?<![\w.])(-?(?:\d{1,3}(?:,\d{3})+|\d+))\.(\d+)(?!\.\d)/g, (_, w: string, f: string) => decimalToWords(w, f));
+	s = s.replace(/(?<![\w.]|\d\.)(-?(?:\d{1,3}(?:,\d{3})+|\d+))(?!\w|\.\d)/g, (_match, n: string, offset: number, full: string) => {
+		if (n.startsWith("-") && offset > 0 && /[\w)\]}]/.test(full[offset - 1]!)) {
+			return `-${integerToWords(Number(n.slice(1).replace(/,/g, "")))}`;
+		}
+		return integerToWords(Number(n.replace(/,/g, "")));
+	});
+	// Safety net: verbalize any remaining decimals or digits inside alphanumeric tokens (e.g., CO2, v1.0, 3D, 2x)
+	s = s.replace(/(\d+)\.(\d+)/g, (_, w: string, f: string) => ` ${decimalToWords(w, f)} `);
+	s = s.replace(/\d+/g, (digits: string) => ` ${integerToWords(Number(digits))} `);
 	s = s.replace(/\s*\+\s*/g, " plus ");
 	s = s.replace(/\s*=\s*/g, " equals ");
 	s = s.replace(/\s*&\s*/g, " and ");
@@ -580,6 +650,7 @@ export interface SpeechItem {
 }
 
 export interface SessionSpeechData {
+	knownSegmentIds: Set<string>;
 	explanationsBySegmentId: Map<string, SpeechItem>;
 	latestExplanation: SpeechItem | null;
 	pendingQuestion: (SpeechItem & { revealed: boolean }) | null;
@@ -737,6 +808,7 @@ export function extractSessionSpeechData(
 	}
 
 	// 2. Explanations by side-segment ID, agent thinking, user thinking, and answered plugin references in document order.
+	const knownSegmentIds = new Set<string>();
 	const explanationsBySegmentId = new Map<string, SpeechItem>();
 	let latestExplanation: SpeechItem | null = null;
 	const agentThinking: Array<SpeechItem & { streaming: boolean }> = [];
@@ -766,6 +838,7 @@ export function extractSessionSpeechData(
 			for (const [boundary, sourceId] of entries.entries()) {
 				const isTailBoundary = isStreamingTail && boundary === msg.parts.length;
 				if (isTailBoundary) continue;
+				knownSegmentIds.add(sourceId);
 				const prose = segmentSpeechText(msg.parts, entries, boundary);
 				if (prose.trim()) {
 					const item: SpeechItem = { id: `explanation:${sourceId}`, text: prose };
@@ -909,6 +982,7 @@ export function extractSessionSpeechData(
 	}
 
 	return {
+		knownSegmentIds,
 		explanationsBySegmentId,
 		latestExplanation,
 		pendingQuestion,
@@ -921,6 +995,7 @@ export function extractSessionSpeechData(
 
 /** JSON-serializable SessionSpeechData returned by the backend getSessionSpeech operation. */
 export interface SerializedSessionSpeechData {
+	knownSegmentIds?: string[];
 	explanationsBySegmentId: Array<[string, SpeechItem]>;
 	latestExplanation: SpeechItem | null;
 	pendingQuestion: (SpeechItem & { revealed: boolean }) | null;
@@ -932,6 +1007,7 @@ export interface SerializedSessionSpeechData {
 
 export function serializeSessionSpeechData(data: SessionSpeechData): SerializedSessionSpeechData {
 	return {
+		knownSegmentIds: [...data.knownSegmentIds],
 		explanationsBySegmentId: [...data.explanationsBySegmentId.entries()],
 		latestExplanation: data.latestExplanation,
 		pendingQuestion: data.pendingQuestion,
@@ -944,6 +1020,11 @@ export function serializeSessionSpeechData(data: SessionSpeechData): SerializedS
 
 export function deserializeSessionSpeechData(raw: SerializedSessionSpeechData): SessionSpeechData {
 	return {
+		knownSegmentIds: new Set(
+			Array.isArray(raw.knownSegmentIds)
+				? raw.knownSegmentIds
+				: raw.explanationsBySegmentId.map(([id]) => id),
+		),
 		explanationsBySegmentId: new Map(raw.explanationsBySegmentId),
 		latestExplanation: raw.latestExplanation,
 		pendingQuestion: raw.pendingQuestion,

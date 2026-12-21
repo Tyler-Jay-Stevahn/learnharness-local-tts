@@ -9,12 +9,17 @@ import type {
 import { ICON_CHEVRON_DOWN, ICON_LOADER, ICON_PLAY, ICON_STOP } from "./icons.ts";
 import {
 	clampTtsPrefetchCount,
+	DEFAULT_TTS_VOLUME,
+	formatTtsVolume,
 	isTtsSpeed,
 	isTtsVoiceId,
+	parseTtsVolumeInput,
 	TTS_PREFETCH_COUNT_MAX,
 	TTS_PREFETCH_COUNT_MIN,
 	TTS_SPEEDS,
 	TTS_VOICES,
+	TTS_VOLUME_MAX,
+	TTS_VOLUME_MIN,
 	ttsSpeedLabel,
 	ttsVoiceById,
 	voicePreviewText,
@@ -26,7 +31,7 @@ import {
 import type { TtsController, TtsSnapshot } from "./tts-player.ts";
 
 const PREVIEW_PREFIX = "local-tts-preview:";
-const PLUGIN_VERSION = "0.4.2";
+const PLUGIN_VERSION = "0.4.3";
 const TESTED_LEARNHARNESS_BUILD = "LearnHarness v0.9.3 (721c1c04)";
 
 function formatMb(bytes: number): string {
@@ -87,6 +92,8 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 	let actionBusy = false;
 	let saving = false;
 	let errorText: string | null = null;
+	let volumeDraft = formatTtsVolume(DEFAULT_TTS_VOLUME);
+	let volumeDirty = false;
 	let countDraft = "5";
 	let countDirty = false;
 	let voicePopoverHandle: PluginWidgetHandle<PluginPopoverProps> | null = null;
@@ -149,6 +156,25 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 	const speedSlot = document.createElement("span");
 	speedRow.append(speedLabelWrap, speedSlot);
 
+	// ─── Row 4: Volume ───
+	const volumeRow = document.createElement("div");
+	volumeRow.className = "lh-tts-row";
+	const volumeLabelWrap = document.createElement("div");
+	volumeLabelWrap.className = "lh-tts-row-label";
+	const volumeTitle = document.createElement("span");
+	volumeTitle.textContent = "Volume";
+	const volumeHint = document.createElement("span");
+	volumeHint.className = "lh-tts-hint";
+	volumeHint.textContent = `Enter ${TTS_VOLUME_MIN}% (muted) to ${TTS_VOLUME_MAX}% (maximum). Default is ${DEFAULT_TTS_VOLUME}%.`;
+	volumeLabelWrap.append(volumeTitle, volumeHint);
+	const volumeControls = document.createElement("div");
+	volumeControls.className = "lh-tts-row-controls";
+	const volumeInputSlot = document.createElement("div");
+	volumeInputSlot.className = "lh-tts-volume-slot";
+	const volumeSaveSlot = document.createElement("span");
+	volumeControls.append(volumeInputSlot, volumeSaveSlot);
+	volumeRow.append(volumeLabelWrap, volumeControls);
+
 	// ─── Row 4: Pre-synthesize audio ───
 	const prefetchRow = document.createElement("div");
 	prefetchRow.className = "lh-tts-row";
@@ -210,7 +236,7 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 	errorBanner.setAttribute("role", "alert");
 	errorBanner.hidden = true;
 
-	root.append(modelRow, progressBar, voiceRow, speedRow, prefetchRow, countRow, inlineRow, note, versionNote, errorBanner);
+	root.append(modelRow, progressBar, voiceRow, speedRow, volumeRow, prefetchRow, countRow, inlineRow, note, versionNote, errorBanner);
 
 	function currentVoiceId(): TtsVoiceId {
 		const voice = status?.settings.voice;
@@ -242,6 +268,10 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 		try {
 			const updated = await deps.saveSettings(patch);
 			if (status) status = { ...status, settings: updated };
+			if (patch.volume !== undefined) {
+				volumeDraft = formatTtsVolume(updated.volume);
+				volumeDirty = false;
+			}
 			if (patch.prefetchCount !== undefined) {
 				countDraft = String(updated.prefetchCount);
 				countDirty = false;
@@ -250,6 +280,24 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 			errorText = error instanceof Error ? error.message : "Could not save settings";
 		} finally {
 			saving = false;
+			render();
+		}
+	}
+
+	function commitVolume() {
+		const current = status?.settings.volume ?? DEFAULT_TTS_VOLUME;
+		const parsed = parseTtsVolumeInput(volumeDraft);
+		if (parsed === undefined) {
+			volumeDraft = formatTtsVolume(current);
+			volumeDirty = false;
+			render();
+			return;
+		}
+		volumeDraft = formatTtsVolume(parsed);
+		volumeDirty = false;
+		if (parsed !== current) {
+			void commitPatch({ volume: parsed });
+		} else {
 			render();
 		}
 	}
@@ -443,6 +491,46 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 		{ signal },
 	);
 
+	const volumeInput = ui.mountInput(
+		volumeInputSlot,
+		{
+			label: "Speech volume percentage",
+			type: "text",
+			placeholder: formatTtsVolume(DEFAULT_TTS_VOLUME),
+			value: volumeDraft,
+			disabled: true,
+			onChange(value) {
+				volumeDraft = value;
+				volumeDirty = true;
+				render();
+			},
+		},
+		{ signal },
+	);
+
+	volumeInputSlot.addEventListener(
+		"keydown",
+		(event) => {
+			if (event.key === "Enter") {
+				event.preventDefault();
+				commitVolume();
+			}
+		},
+		{ signal },
+	);
+
+	const volumeSaveBtn = ui.mountButton(
+		volumeSaveSlot,
+		{
+			label: "Save",
+			variant: "outline",
+			size: "sm",
+			disabled: true,
+			onClick: commitVolume,
+		},
+		{ signal },
+	);
+
 	const prefetchToggle = ui.mountToggle(
 		prefetchSlot,
 		{
@@ -548,6 +636,20 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 			disabled: controlsDisabled,
 		});
 
+		const savedVolume = settings?.volume ?? DEFAULT_TTS_VOLUME;
+		if (!volumeDirty) {
+			volumeDraft = formatTtsVolume(savedVolume);
+		}
+		const parsedVolume = parseTtsVolumeInput(volumeDraft);
+		const canSaveVolume = !controlsDisabled && parsedVolume !== undefined && parsedVolume !== savedVolume;
+		volumeInput.update({
+			value: volumeDraft,
+			disabled: controlsDisabled,
+		});
+		volumeSaveBtn.update({
+			disabled: !canSaveVolume,
+		});
+
 		const prefetchEnabled = settings?.prefetch ?? false;
 		prefetchToggle.update({
 			checked: prefetchEnabled,
@@ -623,6 +725,8 @@ export function mountSettingsView(container: HTMLElement, signal: AbortSignal, d
 		currentPreviewBtn.dispose();
 		voiceTriggerBtn.dispose();
 		speedSelect.dispose();
+		volumeInput.dispose();
+		volumeSaveBtn.dispose();
 		prefetchToggle.dispose();
 		countInput.dispose();
 		countSaveBtn.dispose();

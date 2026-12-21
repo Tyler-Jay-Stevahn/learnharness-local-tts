@@ -175,6 +175,10 @@
 	width: 72px;
 }
 
+.lh-tts-volume-slot {
+	width: 80px;
+}
+
 .lh-tts-voice-list {
 	display: flex;
 	flex-direction: column;

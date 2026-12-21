@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
 	clampTtsPrefetchCount,
+	clampTtsVolume,
 	DEFAULT_TTS_SETTINGS,
 	isTtsSpeed,
 	isTtsVoiceId,
@@ -11,10 +12,12 @@ import {
 
 export function sanitizeSettings(raw: unknown): TtsPluginSettings {
 	const rec = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+	const volume = clampTtsVolume(rec.volume) ?? DEFAULT_TTS_SETTINGS.volume;
 	const prefetchCount = clampTtsPrefetchCount(rec.prefetchCount) ?? DEFAULT_TTS_SETTINGS.prefetchCount;
 	return {
 		voice: isTtsVoiceId(rec.voice) ? rec.voice : DEFAULT_TTS_SETTINGS.voice,
 		speed: isTtsSpeed(rec.speed) ? rec.speed : DEFAULT_TTS_SETTINGS.speed,
+		volume,
 		prefetch: typeof rec.prefetch === "boolean" ? rec.prefetch : DEFAULT_TTS_SETTINGS.prefetch,
 		prefetchCount,
 		inlineButtons: typeof rec.inlineButtons === "boolean" ? rec.inlineButtons : DEFAULT_TTS_SETTINGS.inlineButtons,

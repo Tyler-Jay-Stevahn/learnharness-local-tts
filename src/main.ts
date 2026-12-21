@@ -29,15 +29,18 @@ export function activate(ctx: PluginFrontendContext) {
 			await ctx.call("cancelSynthesis", requestKey ? { requestKey } : {});
 		},
 	});
+	controller.setVolume(cachedSettings.volume);
 
 	const notifyStatus = (status: LocalTtsStatus) => {
 		cachedSettings = status.settings;
+		controller.setVolume(cachedSettings.volume);
 		for (const listener of statusListeners) listener(status);
 		for (const listener of settingsListeners) listener(status.settings);
 	};
 
 	const notifySettings = (settings: TtsPluginSettings) => {
 		cachedSettings = settings;
+		controller.setVolume(cachedSettings.volume);
 		for (const listener of settingsListeners) listener(settings);
 	};
 
@@ -62,8 +65,14 @@ export function activate(ctx: PluginFrontendContext) {
 		},
 	});
 
-	const onSettingsChange = () => {
-		domBridge.invalidateSession();
+	let lastPrefetchCount = cachedSettings.prefetchCount;
+	const onSettingsChange = (next: TtsPluginSettings) => {
+		if (next.prefetchCount !== lastPrefetchCount) {
+			lastPrefetchCount = next.prefetchCount;
+			domBridge.invalidateSession();
+		} else {
+			domBridge.refresh();
+		}
 	};
 	settingsListeners.add(onSettingsChange);
 
@@ -75,7 +84,10 @@ export function activate(ctx: PluginFrontendContext) {
 		}
 	});
 
-	ctx.onAppEvent(() => {
+	ctx.onAppEvent((event) => {
+		if (event.type !== "turn-settled" && event.type !== "record-changed") return;
+		const activeSessionId = sessionIdFromPathname(ctx.app.pathname());
+		if (activeSessionId && event.chatId !== activeSessionId) return;
 		domBridge.invalidateSession();
 	});
 

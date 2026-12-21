@@ -3,8 +3,10 @@
  * cache, and background pre-synthesis queue with explicit-Play preemption.
  */
 import {
+	clampTtsVolume,
 	DEFAULT_TTS_SPEED,
 	DEFAULT_TTS_VOICE,
+	DEFAULT_TTS_VOLUME,
 	prepareTextForSpeech,
 	splitSpeechSegments,
 	type SynthesizeSegmentResponse,
@@ -43,6 +45,7 @@ export interface TtsPlaybackSession {
 
 export interface TtsAudioPlayer {
 	warm?: () => void;
+	setVolume?: (volumePercent: number) => void;
 	start: (onIdle: () => void) => TtsPlaybackSession;
 }
 
@@ -76,23 +79,54 @@ export function pcm16Base64ToFloat32(base64: string): Float32Array {
 	return out;
 }
 
-export function createWebAudioPlayer(): TtsAudioPlayer {
+export function createWebAudioPlayer(initialVolume = DEFAULT_TTS_VOLUME): TtsAudioPlayer {
+	let currentVolume = clampTtsVolume(initialVolume) ?? DEFAULT_TTS_VOLUME;
 	let sharedCtx: AudioContext | null = null;
-	function ensureContext(): AudioContext {
+	let gainNode: GainNode | null = null;
+	let limiterNode: DynamicsCompressorNode | null = null;
+
+	function ensureGraph(): { ctx: AudioContext; destination: AudioNode } {
 		if (!sharedCtx || sharedCtx.state === "closed") {
 			sharedCtx = new AudioContext();
+			gainNode = sharedCtx.createGain();
+			gainNode.gain.value = currentVolume / 100;
+			if (typeof sharedCtx.createDynamicsCompressor === "function") {
+				limiterNode = sharedCtx.createDynamicsCompressor();
+				limiterNode.threshold.value = -1;
+				limiterNode.knee.value = 6;
+				limiterNode.ratio.value = 12;
+				limiterNode.attack.value = 0.003;
+				limiterNode.release.value = 0.15;
+				gainNode.connect(limiterNode);
+				limiterNode.connect(sharedCtx.destination);
+			} else {
+				limiterNode = null;
+				gainNode.connect(sharedCtx.destination);
+			}
 		}
-		return sharedCtx;
+		return { ctx: sharedCtx, destination: gainNode ?? sharedCtx.destination };
 	}
 
 	return {
 		warm() {
 			if (typeof AudioContext === "undefined") return;
-			const ctx = ensureContext();
+			const { ctx } = ensureGraph();
 			if (ctx.state === "suspended") void ctx.resume().catch(() => {});
 		},
+		setVolume(volumePercent: number) {
+			const clamped = clampTtsVolume(volumePercent) ?? DEFAULT_TTS_VOLUME;
+			currentVolume = clamped;
+			if (sharedCtx && sharedCtx.state !== "closed" && gainNode) {
+				const gain = clamped / 100;
+				if (typeof gainNode.gain.setTargetAtTime === "function") {
+					gainNode.gain.setTargetAtTime(gain, sharedCtx.currentTime, 0.015);
+				} else {
+					gainNode.gain.value = gain;
+				}
+			}
+		},
 		start(onIdle: () => void): TtsPlaybackSession {
-			const ctx = ensureContext();
+			const { ctx, destination } = ensureGraph();
 			if (ctx.state === "suspended") void ctx.resume().catch(() => {});
 			const activeSources = new Set<AudioBufferSourceNode>();
 			let nextTime = 0;
@@ -112,7 +146,7 @@ export function createWebAudioPlayer(): TtsAudioPlayer {
 					buffer.copyToChannel(copy, 0);
 					const source = ctx.createBufferSource();
 					source.buffer = buffer;
-					source.connect(ctx.destination);
+					source.connect(destination);
 					const startAt = Math.max(ctx.currentTime + 0.015, nextTime);
 					nextTime = startAt + buffer.duration;
 					activeSources.add(source);
@@ -491,6 +525,7 @@ export function createTtsController(
 		syncPrefetch,
 		clearPrefetch,
 		warm: () => player.warm?.(),
+		setVolume: (volumePercent: number) => player.setVolume?.(volumePercent),
 		cacheSize: () => cache.size,
 		cachedKeys: () => [...cache.keys()],
 		getSnapshot: () => snapshot,
