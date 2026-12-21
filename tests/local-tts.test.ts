@@ -300,3 +300,127 @@ test("extractSessionSpeechDataFromRecord projects persisted ChatRecord messages 
 	assert.equal(roundTripped.prefetchTargets[0]?.id, "question:q2");
 	assert.equal(roundTripped.prefetchTargets[1]?.id, "explanation:m2");
 });
+
+test("plugin questions support pending read-aloud (question only), side-segment splits, and answered reference answers", () => {
+	const pendingFreeRecall = [
+		{ id: "u1", role: "user", content: "Teach me top-down planning." },
+		{
+			id: "m1",
+			role: "assistant",
+			content: [
+				{ type: "text", text: "First explanation before free recall." },
+				{
+					type: "toolCall",
+					id: "pq1",
+					name: "adaptive_explain",
+					arguments: {
+						type: "check",
+						nodeId: "n1",
+						question: "Why does sizing upstream by machine count inflate demand?",
+						payload: { correctAnswer: "SECRET REFERENCE ANSWER THAT MUST NOT BE READ WHILE PENDING" },
+					},
+				},
+			],
+			lhQuestions: {
+				"1": {
+					protocolVersion: 1,
+					pluginId: "adaptive-quizzing",
+					typeId: "free-recall",
+					label: "Recall check",
+					variant: "teach",
+					questionId: "qid-1",
+					contractVersion: 1,
+					input: {
+						type: "check",
+						nodeId: "n1",
+						question: "Why does sizing upstream by machine count inflate demand?",
+						payload: { correctAnswer: "SECRET REFERENCE ANSWER THAT MUST NOT BE READ WHILE PENDING" },
+					},
+				},
+			},
+		},
+	];
+
+	const whilePending = extractSessionSpeechDataFromRecord(pendingFreeRecall, 5);
+	assert.equal(whilePending.pendingQuestion?.id, "question:pq1");
+	assert.ok(whilePending.pendingQuestion?.text.includes("inflate demand"));
+	assert.ok(!whilePending.pendingQuestion?.text.includes("SECRET REFERENCE ANSWER"));
+	assert.equal(whilePending.answeredReferences.length, 0);
+
+	// Now answer the plugin question and add a follow-up explanation + pending plugin MC question
+	const afterAnswered = [
+		...pendingFreeRecall,
+		{
+			id: "tr1",
+			role: "toolResult",
+			toolCallId: "pq1",
+			toolName: "adaptive_explain",
+			isError: false,
+			details: {
+				kind: "plugin-question",
+				questionId: "qid-1",
+				pluginId: "adaptive-quizzing",
+				typeId: "free-recall",
+				contractVersion: 1,
+				answer: { response: "Because rounding up adds spare capacity.", dontKnow: false },
+				readingThinking: "Let me double check the math.",
+			},
+		},
+		{
+			id: "m2",
+			role: "assistant",
+			content: [
+				{ type: "text", text: "Follow-up explanation right after free recall." },
+				{
+					type: "toolCall",
+					id: "pq2",
+					name: "adaptive_quiz",
+					arguments: {
+						type: "check",
+						nodeId: "n2",
+						question: "Which stage sets the demand?",
+						payload: {
+							options: ["Final target", "Raw ore"],
+							correctAnswer: "Final target",
+							explanation: "HIDDEN EXPLANATION UNTIL ANSWERED",
+						},
+					},
+				},
+			],
+			lhQuestions: {
+				"1": {
+					protocolVersion: 2,
+					requiresGrading: true,
+					pluginId: "adaptive-quizzing",
+					typeId: "multiple-choice",
+					label: "Multiple choice",
+					variant: "teach",
+					questionId: "qid-2",
+					contractVersion: 1,
+					input: {
+						type: "check",
+						nodeId: "n2",
+						question: "Which stage sets the demand?",
+						payload: {
+							options: ["Final target", "Raw ore"],
+							correctAnswer: "Final target",
+							explanation: "HIDDEN EXPLANATION UNTIL ANSWERED",
+						},
+					},
+				},
+			},
+		},
+	];
+
+	const data = deserializeSessionSpeechData(serializeSessionSpeechData(extractSessionSpeechDataFromRecord(afterAnswered, 6)));
+	assert.equal(data.explanationsBySegmentId.get("m1")?.text, "First explanation before free recall.");
+	assert.equal(data.explanationsBySegmentId.get("m2")?.text, "Follow-up explanation right after free recall.");
+	assert.equal(data.answeredReferences.length, 1);
+	assert.equal(data.answeredReferences[0]?.id, "reference:qid-1");
+	assert.ok(data.answeredReferences[0]?.text.includes("SECRET REFERENCE ANSWER"));
+	assert.equal(data.userThinking.length, 1);
+	assert.equal(data.pendingQuestion?.id, "question:pq2");
+	assert.ok(data.pendingQuestion?.text.includes("Which stage sets the demand"));
+	assert.ok(data.pendingQuestion?.text.includes("Option A:"));
+	assert.ok(!data.pendingQuestion?.text.includes("HIDDEN EXPLANATION"));
+});

@@ -75,9 +75,14 @@ function createSpeakerButton(
 	return btn;
 }
 
+function isVisibleElement(el: Element): boolean {
+	return el.getClientRects().length > 0 && !el.closest("[hidden]");
+}
+
 function applyLiveRevealState(data: SessionSpeechData): SessionSpeechData {
 	if (!data.pendingQuestion) return data;
-	const revealPending = Boolean(document.querySelector('[data-testid="teach-check-reveal"]'));
+	const revealEl = Array.from(document.querySelectorAll('[data-testid="teach-check-reveal"]')).find(isVisibleElement);
+	const revealPending = Boolean(revealEl);
 	const revealed = !revealPending;
 	if (data.pendingQuestion.revealed === revealed) return data;
 	return {
@@ -230,7 +235,7 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 
 	function syncPendingQuestion(data: SessionSpeechData, snapshot: TtsSnapshot) {
 		const existingAll = document.querySelectorAll<HTMLButtonElement>(`button[${OWNED_ATTR}="true"][data-lh-tts-kind="question"]`);
-		const statsBar = document.querySelector<HTMLElement>('[data-testid="stats-bar"]');
+		const statsBar = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="stats-bar"]')).find(isVisibleElement) ?? null;
 		const pending = data.pendingQuestion;
 		if (!statsBar || !pending || !pending.revealed || !pending.text.trim()) {
 			for (const el of existingAll) {
@@ -249,7 +254,7 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 		if (!btn) {
 			btn = createSpeakerButton("dock", "tts-question-button", (e) => handleButtonClick(btn!, e));
 			btn.dataset.lhTtsKind = "question";
-			// Place between Dictate and ModelControl (last element in StatsBar).
+			// Place between Stats/Dictate and ModelControl (last element in StatsBar).
 			const anchor = statsBar.lastElementChild;
 			if (anchor) statsBar.insertBefore(btn, anchor);
 			else statsBar.appendChild(btn);
@@ -267,7 +272,7 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 
 	function syncThinkingHeaders(data: SessionSpeechData, snapshot: TtsSnapshot) {
 		const seen = new Set<HTMLButtonElement>();
-		const buttons = document.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
+		const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")).filter(isVisibleElement);
 		let agentIdx = 0;
 		let userIdx = 0;
 
@@ -317,6 +322,57 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 
 		for (const [btn] of [...managed.entries()]) {
 			if ((btn.dataset.lhTtsKind === "reasoning" || btn.dataset.lhTtsKind === "thinking") && !seen.has(btn)) {
+				managed.delete(btn);
+				btn.remove();
+			}
+		}
+	}
+
+	function syncAnsweredReferences(data: SessionSpeechData, snapshot: TtsSnapshot) {
+		const seen = new Set<HTMLButtonElement>();
+		const summaries = Array.from(
+			document.querySelectorAll<HTMLElement>('[data-testid="plugin-question-answered"] details > summary'),
+		).filter(isVisibleElement);
+		let refIdx = 0;
+
+		for (const summary of summaries) {
+			const rawLabel = (summary.textContent ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+			if (rawLabel !== "reference answer" && rawLabel !== "explanation") continue;
+			const detailsEl = summary.parentElement;
+			if (!detailsEl) continue;
+
+			const item = data.answeredReferences[refIdx++];
+			const existing = detailsEl.querySelector<HTMLButtonElement>(`:scope > button[${OWNED_ATTR}="true"][data-lh-tts-kind="reference"]`);
+			if (!item || !item.text.trim()) {
+				if (existing) {
+					managed.delete(existing);
+					existing.remove();
+				}
+				continue;
+			}
+
+			detailsEl.classList.add(REL_CLASS);
+			relOwners.add(detailsEl);
+			let btn = existing;
+			if (!btn) {
+				btn = createSpeakerButton("inline-card", "tts-reference-button", (e) => handleButtonClick(btn!, e));
+				btn.dataset.lhTtsKind = "reference";
+				detailsEl.insertBefore(btn, summary.nextSibling);
+			}
+			const entry: ManagedButton = {
+				button: btn,
+				id: item.id,
+				text: item.text,
+				prepared: false,
+				label: rawLabel === "explanation" ? "Read explanation aloud" : "Read reference answer aloud",
+			};
+			managed.set(btn, entry);
+			updateButtonState(entry, snapshot);
+			seen.add(btn);
+		}
+
+		for (const [btn] of [...managed.entries()]) {
+			if (btn.dataset.lhTtsKind === "reference" && !seen.has(btn)) {
 				managed.delete(btn);
 				btn.remove();
 			}
@@ -393,6 +449,7 @@ export function createSessionDomBridge(options: SessionDomBridgeOptions) {
 		syncExplanations(data, snapshot);
 		syncPendingQuestion(data, snapshot);
 		syncThinkingHeaders(data, snapshot);
+		syncAnsweredReferences(data, snapshot);
 	}
 
 	function scheduleReconcile() {

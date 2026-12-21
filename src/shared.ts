@@ -444,6 +444,100 @@ const ANSWERED_QUESTION_TYPES = new Set([
 	"tool-quiz", "tool-probe", "tool-ask_user_question", "tool-explain", "tool-recall",
 ]);
 
+interface PosedPluginQuestionSnapshot {
+	questionId: string;
+	pluginId: string;
+	typeId: string;
+	question: string;
+	payload: Record<string, unknown> | null;
+}
+
+function isPluginQuestionResultDetails(details: unknown): boolean {
+	if (!details || typeof details !== "object") return false;
+	const kind = (details as { kind?: unknown }).kind;
+	return kind === "plugin-question" || kind === "plugin-question-cancelled";
+}
+
+function extractPosedPluginSnapshot(raw: unknown): PosedPluginQuestionSnapshot | null {
+	if (!raw || typeof raw !== "object") return null;
+	const rec = raw as Record<string, unknown>;
+	const snap = rec.status === "posed" && rec.snapshot && typeof rec.snapshot === "object"
+		? (rec.snapshot as Record<string, unknown>)
+		: typeof rec.questionId === "string" && rec.input && typeof rec.input === "object"
+			? rec
+			: null;
+	if (!snap) return null;
+	const questionId = typeof snap.questionId === "string" ? snap.questionId : "";
+	const input = snap.input && typeof snap.input === "object" ? (snap.input as Record<string, unknown>) : null;
+	const question = typeof input?.question === "string" ? input.question.trim() : "";
+	if (!questionId || !question) return null;
+	const payload = input?.payload && typeof input.payload === "object" && !Array.isArray(input.payload)
+		? (input.payload as Record<string, unknown>)
+		: null;
+	return {
+		questionId,
+		pluginId: typeof snap.pluginId === "string" ? snap.pluginId : "",
+		typeId: typeof snap.typeId === "string" ? snap.typeId : "",
+		question,
+		payload,
+	};
+}
+
+function hashFnv1a(text: string): number {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++) {
+		h ^= text.charCodeAt(i);
+		h = Math.imul(h, 0x01000193);
+	}
+	return h >>> 0;
+}
+
+function shufflePluginChoiceOptions(questionId: string, options: readonly string[]): string[] {
+	const copy = [...options];
+	let state = hashFnv1a(questionId) || 1;
+	for (let i = copy.length - 1; i > 0; i--) {
+		state ^= state << 13;
+		state ^= state >>> 17;
+		state ^= state << 5;
+		const j = (state >>> 0) % (i + 1);
+		const tmp = copy[i]!;
+		copy[i] = copy[j]!;
+		copy[j] = tmp;
+	}
+	return copy;
+}
+
+/** Format a pending plugin question for speech — question (and MC options) only, never reference answer/explanation. */
+export function formatPluginQuestionForSpeech(snapshot: PosedPluginQuestionSnapshot): string {
+	const segments: string[] = [snapshot.question];
+	const rawOptions = snapshot.payload?.options;
+	if (Array.isArray(rawOptions)) {
+		const options = rawOptions
+			.filter((o): o is string => typeof o === "string" && o.trim().length > 0)
+			.map((o) => o.trim());
+		if (options.length > 0) {
+			const displayed = shufflePluginChoiceOptions(snapshot.questionId, options);
+			for (const [i, opt] of displayed.entries()) {
+				const letter = OPTION_LETTERS[i] ?? String(i + 1);
+				segments.push(`Option ${letter}: ${opt}`);
+			}
+		}
+	}
+	return prepareTextForSpeech(segments.join("\n\n"));
+}
+
+function extractAnsweredPluginReference(snapshot: PosedPluginQuestionSnapshot): string | null {
+	const payload = snapshot.payload;
+	if (!payload) return null;
+	if (typeof payload.explanation === "string" && payload.explanation.trim()) {
+		return payload.explanation.trim();
+	}
+	if (typeof payload.correctAnswer === "string" && payload.correctAnswer.trim()) {
+		return payload.correctAnswer.trim();
+	}
+	return null;
+}
+
 export function formatQuestionForSpeech(toolName: string, toolCallId: string, input: unknown): string {
 	if (!NATIVE_QUESTION_TOOLS.has(toolName) || !input || typeof input !== "object") return "";
 	const rec = input as Record<string, unknown>;
@@ -491,6 +585,7 @@ export interface SessionSpeechData {
 	pendingQuestion: (SpeechItem & { revealed: boolean }) | null;
 	agentThinking: Array<SpeechItem & { streaming: boolean }>;
 	userThinking: Array<SpeechItem>;
+	answeredReferences: Array<SpeechItem>;
 	prefetchTargets: TtsPrefetchTarget[];
 }
 
@@ -504,11 +599,19 @@ function scanSideSegments(messages: SessionMessages): Map<string, string | null>
 			toolName?: string;
 			isError?: boolean;
 			customType?: string;
+			details?: unknown;
 		};
 		const id = typeof m.id === "string" ? m.id : "";
 		if (
 			m.role === "user"
-			|| (m.role === "toolResult" && typeof m.toolName === "string" && NATIVE_QUESTION_TOOLS.has(m.toolName) && !m.isError)
+			|| (
+				m.role === "toolResult"
+				&& !m.isError
+				&& (
+					(typeof m.toolName === "string" && NATIVE_QUESTION_TOOLS.has(m.toolName))
+					|| isPluginQuestionResultDetails(m.details)
+				)
+			)
 			|| (m.role === "custom" && (m.customType === "practice-thinking" || m.customType === "practice-next" || m.customType === "plugin-question-answer" || m.customType === "plugin-problem-submission"))
 		) {
 			segment = null;
@@ -575,17 +678,30 @@ export function segmentSpeechText(
 	return chunks.join("\n\n");
 }
 
-function findPendingQuestion(transcript: SessionTranscript): { tool: string; toolCallId: string; input: unknown } | null {
+type PendingQuestionMatch =
+	| { kind: "native"; tool: string; toolCallId: string; input: unknown }
+	| { kind: "plugin"; toolCallId: string; snapshot: PosedPluginQuestionSnapshot };
+
+function findPendingQuestion(transcript: SessionTranscript): PendingQuestionMatch | null {
 	for (let mi = transcript.length - 1; mi >= 0; mi--) {
 		const msg = transcript[mi]!;
 		for (let pi = 0; pi < msg.parts.length; pi++) {
-			const part = msg.parts[pi] as unknown as { type?: string; state?: string; toolCallId?: string; input?: unknown };
+			const part = msg.parts[pi] as unknown as {
+				type?: string;
+				state?: string;
+				toolCallId?: string;
+				input?: unknown;
+				pluginQuestion?: unknown;
+			};
+			if (part.state !== "input-available" || typeof part.toolCallId !== "string") continue;
+			const pluginSnap = extractPosedPluginSnapshot(part.pluginQuestion);
+			if (pluginSnap) {
+				return { kind: "plugin", toolCallId: part.toolCallId, snapshot: pluginSnap };
+			}
 			if (typeof part.type !== "string" || !part.type.startsWith("tool-")) continue;
 			const tool = part.type.slice(5);
 			if (!NATIVE_QUESTION_TOOLS.has(tool)) continue;
-			if (part.state === "input-available" && typeof part.toolCallId === "string") {
-				return { tool, toolCallId: part.toolCallId, input: part.input };
-			}
+			return { kind: "native", tool, toolCallId: part.toolCallId, input: part.input };
 		}
 	}
 	return null;
@@ -599,13 +715,18 @@ export function extractSessionSpeechData(
 	const sideEntries = sideEntryPoints(view.messages, view.transcript);
 	const streaming = view.status === "streaming";
 
-	// 1. Active pending question
+	// 1. Active pending question (built-in or plugin-posed)
 	const pendingCall = findPendingQuestion(view.transcript);
 	let pendingQuestion: (SpeechItem & { revealed: boolean }) | null = null;
 	if (pendingCall) {
-		const qText = formatQuestionForSpeech(pendingCall.tool, pendingCall.toolCallId, pendingCall.input);
+		const qText = pendingCall.kind === "plugin"
+			? formatPluginQuestionForSpeech(pendingCall.snapshot)
+			: formatQuestionForSpeech(pendingCall.tool, pendingCall.toolCallId, pendingCall.input);
 		if (qText) {
-			const revealed = view.input.type === "answer" ? view.input.revealed !== false : true;
+			const inputRec = view.input as unknown as { type?: string; revealed?: unknown };
+			const revealed = (inputRec.type === "answer" || inputRec.type === "plugin-question-answer")
+				? inputRec.revealed !== false
+				: true;
 			pendingQuestion = {
 				id: `question:${pendingCall.toolCallId}`,
 				text: qText,
@@ -615,11 +736,12 @@ export function extractSessionSpeechData(
 		}
 	}
 
-	// 2. Explanations by side-segment ID, agent thinking, and user thinking in document order.
+	// 2. Explanations by side-segment ID, agent thinking, user thinking, and answered plugin references in document order.
 	const explanationsBySegmentId = new Map<string, SpeechItem>();
 	let latestExplanation: SpeechItem | null = null;
 	const agentThinking: Array<SpeechItem & { streaming: boolean }> = [];
 	const userThinking: Array<SpeechItem> = [];
+	const answeredReferences: Array<SpeechItem> = [];
 
 	for (let mi = 0; mi < view.transcript.length; mi++) {
 		const msg = view.transcript[mi]!;
@@ -659,7 +781,9 @@ export function extractSessionSpeechData(
 				text?: string;
 				state?: string;
 				toolCallId?: string;
+				pluginQuestion?: unknown;
 				output?: { thinking?: unknown; note?: unknown; readingThinking?: unknown };
+				result?: { details?: { thinking?: unknown; note?: unknown; readingThinking?: unknown } };
 			};
 			if (part.type === "reasoning" && typeof part.text === "string" && part.text.trim()) {
 				const isLastPart = pi === msg.parts.length - 1;
@@ -668,28 +792,41 @@ export function extractSessionSpeechData(
 					text: part.text.trim(),
 					streaming: isStreamingTail && isLastPart,
 				});
-			} else if (typeof part.type === "string" && ANSWERED_QUESTION_TYPES.has(part.type) && part.state === "output-available") {
-				const ans = part.output;
-				const callId = part.toolCallId ?? `${msg.id || mi}:${pi}`;
-				if (typeof ans?.readingThinking === "string" && ans.readingThinking.trim()) {
-					userThinking.push({
-						id: `reading-thinking:${callId}`,
-						text: ans.readingThinking.trim(),
-					});
-				}
-				const answerThinking = ans?.thinking ?? ans?.note;
-				if (typeof answerThinking === "string" && answerThinking.trim()) {
-					userThinking.push({
-						id: `answer-thinking:${callId}`,
-						text: answerThinking.trim(),
-					});
+			} else if (part.state === "output-available") {
+				const pluginSnap = extractPosedPluginSnapshot(part.pluginQuestion);
+				const isNativeAnswered = typeof part.type === "string" && ANSWERED_QUESTION_TYPES.has(part.type);
+				if (isNativeAnswered || pluginSnap) {
+					const ans = part.output ?? part.result?.details;
+					const callId = part.toolCallId ?? `${msg.id || mi}:${pi}`;
+					if (typeof ans?.readingThinking === "string" && ans.readingThinking.trim()) {
+						userThinking.push({
+							id: `reading-thinking:${callId}`,
+							text: ans.readingThinking.trim(),
+						});
+					}
+					const answerThinking = ans?.thinking ?? ans?.note;
+					if (typeof answerThinking === "string" && answerThinking.trim()) {
+						userThinking.push({
+							id: `answer-thinking:${callId}`,
+							text: answerThinking.trim(),
+						});
+					}
+					if (pluginSnap) {
+						const refText = extractAnsweredPluginReference(pluginSnap);
+						if (refText) {
+							answeredReferences.push({
+								id: `reference:${pluginSnap.questionId}`,
+								text: refText,
+							});
+						}
+					}
 				}
 			}
 		}
 	}
 
 	// 3. Priority-ordered prefetch targets (front of line = index 0):
-	//    pending question first (even before reveal), then newest -> oldest explanations & thinking.
+	//    pending question first (even before reveal), then newest -> oldest explanations, references & thinking.
 	const cap = Math.max(0, Math.min(TTS_PREFETCH_COUNT_MAX, Math.trunc(prefetchLimit)));
 	const prefetchTargets: TtsPrefetchTarget[] = [];
 	const seen = new Set<string>();
@@ -742,19 +879,29 @@ export function extractSessionSpeechData(
 					text?: string;
 					state?: string;
 					toolCallId?: string;
+					pluginQuestion?: unknown;
 					output?: { thinking?: unknown; note?: unknown; readingThinking?: unknown };
+					result?: { details?: { thinking?: unknown; note?: unknown; readingThinking?: unknown } };
 				};
 				if (part.type === "reasoning" && typeof part.text === "string" && part.text.trim()) {
 					pushTarget({ id: `reasoning:${m.id || mi}:${pi}`, text: part.text });
-				} else if (typeof part.type === "string" && ANSWERED_QUESTION_TYPES.has(part.type) && part.state === "output-available") {
-					const ans = part.output;
-					const callId = part.toolCallId ?? `${m.id || mi}:${pi}`;
-					const answerThinking = ans?.thinking ?? ans?.note;
-					if (typeof answerThinking === "string" && answerThinking.trim()) {
-						pushTarget({ id: `answer-thinking:${callId}`, text: answerThinking });
-					}
-					if (typeof ans?.readingThinking === "string" && ans.readingThinking.trim()) {
-						pushTarget({ id: `reading-thinking:${callId}`, text: ans.readingThinking });
+				} else if (part.state === "output-available") {
+					const pluginSnap = extractPosedPluginSnapshot(part.pluginQuestion);
+					const isNativeAnswered = typeof part.type === "string" && ANSWERED_QUESTION_TYPES.has(part.type);
+					if (isNativeAnswered || pluginSnap) {
+						const ans = part.output ?? part.result?.details;
+						const callId = part.toolCallId ?? `${m.id || mi}:${pi}`;
+						if (pluginSnap) {
+							const refText = extractAnsweredPluginReference(pluginSnap);
+							if (refText) pushTarget({ id: `reference:${pluginSnap.questionId}`, text: refText });
+						}
+						const answerThinking = ans?.thinking ?? ans?.note;
+						if (typeof answerThinking === "string" && answerThinking.trim()) {
+							pushTarget({ id: `answer-thinking:${callId}`, text: answerThinking });
+						}
+						if (typeof ans?.readingThinking === "string" && ans.readingThinking.trim()) {
+							pushTarget({ id: `reading-thinking:${callId}`, text: ans.readingThinking });
+						}
 					}
 				}
 			}
@@ -767,6 +914,7 @@ export function extractSessionSpeechData(
 		pendingQuestion,
 		agentThinking,
 		userThinking,
+		answeredReferences,
 		prefetchTargets,
 	};
 }
@@ -778,6 +926,7 @@ export interface SerializedSessionSpeechData {
 	pendingQuestion: (SpeechItem & { revealed: boolean }) | null;
 	agentThinking: Array<SpeechItem & { streaming: boolean }>;
 	userThinking: Array<SpeechItem>;
+	answeredReferences?: Array<SpeechItem>;
 	prefetchTargets: TtsPrefetchTarget[];
 }
 
@@ -788,6 +937,7 @@ export function serializeSessionSpeechData(data: SessionSpeechData): SerializedS
 		pendingQuestion: data.pendingQuestion,
 		agentThinking: data.agentThinking,
 		userThinking: data.userThinking,
+		answeredReferences: data.answeredReferences,
 		prefetchTargets: data.prefetchTargets,
 	};
 }
@@ -799,6 +949,7 @@ export function deserializeSessionSpeechData(raw: SerializedSessionSpeechData): 
 		pendingQuestion: raw.pendingQuestion,
 		agentThinking: raw.agentThinking,
 		userThinking: raw.userThinking,
+		answeredReferences: Array.isArray(raw.answeredReferences) ? raw.answeredReferences : [],
 		prefetchTargets: raw.prefetchTargets,
 	};
 }
@@ -889,7 +1040,7 @@ export function extractSessionSpeechDataFromRecord(
 			const part = findToolPart(toolCallId);
 			if (!part) continue;
 			const toolName = typeof part.type === "string" && part.type.startsWith("tool-") ? part.type.slice(5) : "";
-			const isPlaceholderTool = NATIVE_QUESTION_TOOLS.has(toolName) || toolName === "problem";
+			const isPlaceholderTool = NATIVE_QUESTION_TOOLS.has(toolName) || toolName === "problem" || Boolean(part.pluginQuestion);
 			if (m.isError === true) {
 				part.state = "output-error";
 			} else if (isPlaceholderTool && m.details == null) {
@@ -904,6 +1055,9 @@ export function extractSessionSpeechDataFromRecord(
 		if (role === "assistant") {
 			const content = Array.isArray(m.content) ? m.content : [];
 			const stopReason = typeof m.stopReason === "string" ? m.stopReason : "";
+			const lhQuestions = m.lhQuestions && typeof m.lhQuestions === "object" && !Array.isArray(m.lhQuestions)
+				? (m.lhQuestions as Record<string, unknown>)
+				: null;
 			const reasoning: ProjectedPart[] = [];
 			const rest: ProjectedPart[] = [];
 			let textN = 0;
@@ -935,7 +1089,17 @@ export function extractSessionSpeechDataFromRecord(
 						input: block.arguments,
 						state: "input-available",
 					};
-					if (NATIVE_QUESTION_TOOLS.has(block.name)) {
+					const pqRaw = lhQuestions?.[String(contentIndex)];
+					if (pqRaw && typeof pqRaw === "object") {
+						const pqRec = pqRaw as Record<string, unknown>;
+						if (typeof pqRec.questionId === "string") {
+							part.pluginQuestion = { status: "posed", snapshot: pqRec };
+						} else {
+							part.pluginQuestion = { status: "attempt", attempt: pqRec };
+						}
+						part.sourceMessageId = id;
+						part.sourceContentIndex = contentIndex;
+					} else if (NATIVE_QUESTION_TOOLS.has(block.name)) {
 						part.sourceMessageId = id;
 						part.sourceContentIndex = contentIndex;
 					}
